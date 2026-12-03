@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1554,12 +1555,28 @@ func (p *PostgresConnector) buildWhereClauseWithNamedArgs(qf *QueryFilter) (quer
 		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
 			continue
 		}
+		// The key is interpolated into the SQL text as a column identifier, so it
+		// must be a plain identifier. Fail closed (match nothing) on anything else
+		// rather than silently dropping the filter and widening the result set.
+		if !isSafeSQLIdentifier(key) {
+			log.Warn().Str("filter_key", key).Msg("rejected unsafe filter key")
+			conditions = append(conditions, "FALSE")
+			continue
+		}
 		condition, conditionKey := createPgFilterClause(key, value, args)
 		conditions = append(conditions, condition)
 		args[conditionKey] = value
 	}
 
 	return strings.Join(conditions, " AND "), args
+}
+
+var safeSQLIdentifierRegex = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+// isSafeSQLIdentifier reports whether s can be interpolated into SQL as an
+// unquoted column identifier without changing the query structure.
+func isSafeSQLIdentifier(s string) bool {
+	return safeSQLIdentifierRegex.MatchString(s)
 }
 
 // createPgFilterClause builds a SQL clause from a key that may include operator suffixes
