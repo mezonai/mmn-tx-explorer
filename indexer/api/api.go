@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"reflect"
@@ -139,6 +140,11 @@ func ParseQueryParams(r *http.Request) (QueryParams, error) {
 			strippedKey := strings.Replace(key, "filter_", "", 1)
 			if strippedKey == "event_name" {
 				strippedKey = "data"
+			}
+			// The filter key becomes a SQL column identifier downstream, so it must
+			// be a plain identifier; anything else is rejected before reaching storage.
+			if !IsValidFilterKey(strippedKey) {
+				return QueryParams{}, fmt.Errorf("invalid filter parameter '%s'", key)
 			}
 			params.FilterParams[strippedKey] = values[0]
 			delete(rawQueryParams, key)

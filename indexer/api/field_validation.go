@@ -46,6 +46,16 @@ var EntityColumns = map[string][]string{
 	},
 }
 
+// filterKeyRegex matches a plain lowercase SQL identifier (column name plus an
+// optional operator suffix such as _gte, _lte, _in).
+var filterKeyRegex = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+// IsValidFilterKey reports whether a filter_<key> query parameter key is safe
+// to be used as a SQL column identifier.
+func IsValidFilterKey(key string) bool {
+	return filterKeyRegex.MatchString(key)
+}
+
 // ValidateGroupByAndSortBy validates that GroupBy and SortBy fields are valid for the given entity
 // It checks that fields are either:
 // 1. Valid entity columns
