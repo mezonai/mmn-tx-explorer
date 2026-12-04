@@ -186,6 +186,7 @@ export const downloadFile = async (url: string, filename: string): Promise<void>
     } catch (error: any) {
         console.warn('[Download] fetch failed, falling back to window.open:', error.message);
         // Fallback to direct opening if fetch fails (e.g. CORS)
-        window.open(url, '_blank');
+        // Only http(s): a `javascript:` URL would run scripts in our own origin
+        if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
     }
 };

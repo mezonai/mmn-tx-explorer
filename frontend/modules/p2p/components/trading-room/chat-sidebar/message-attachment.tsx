@@ -1,3 +1,4 @@
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { downloadFile, formatFileSize } from '@/utils';
 import { MessageWithParsedContent } from '../../../types';
@@ -18,13 +19,23 @@ export const MessageAttachment = ({ attachment, isMe }: MessageAttachmentProps) 
   const isImage = filetype.startsWith('image/');
 
   if (isImage) {
+    // Never navigate to the attachment URL: the sender controls it, and an SVG opened as a page runs its scripts.
+    // Inside <img> they never run.
     return (
-      <div
-        className="cursor-pointer overflow-hidden rounded-xl border border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-900"
-        onClick={() => window.open(attachment.url, '_blank')}
-      >
-        <img src={attachment.url} alt={attachment.filename} className="max-h-80 w-auto object-contain" />
-      </div>
+      <Dialog>
+        <DialogTrigger asChild>
+          <button
+            type="button"
+            className="block w-full cursor-pointer overflow-hidden rounded-xl border border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-900"
+          >
+            <img src={attachment.url} alt={attachment.filename} className="max-h-80 w-auto object-contain" />
+          </button>
+        </DialogTrigger>
+        <DialogContent aria-describedby={undefined} className="w-max max-w-[90vw] p-4 pt-12">
+          <DialogTitle className="sr-only">{attachment.filename || 'Image'}</DialogTitle>
+          <img src={attachment.url} alt={attachment.filename} className="max-h-[70vh] max-w-full object-contain" />
+        </DialogContent>
+      </Dialog>
     );
   }
 

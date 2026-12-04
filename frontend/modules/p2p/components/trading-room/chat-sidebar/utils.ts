@@ -13,6 +13,13 @@ export const notifyFileTooLarge = (file: File) => {
   toast.error(`File ${file.name} is too large. Max is ${MAX_FILE_SIZE_MB}MB`);
 };
 
+// SVG is the only image format that can carry scripts
+export const isSvgFile = (file: File) => file.type === 'image/svg+xml' || /\.svgz?$/i.test(file.name);
+
+export const notifySvgNotAllowed = (file: File) => {
+  toast.error(`File ${file.name} is not allowed. SVG images are not supported`);
+};
+
 export const revokePreviewUrl = (preview: AttachmentPreview) => {
   if (preview.url && preview.url.startsWith('blob:')) URL.revokeObjectURL(preview.url);
 };

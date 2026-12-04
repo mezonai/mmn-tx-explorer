@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { MAX_FILE_SIZE } from '../../../constants';
-import { AttachmentPreview, notifyFileTooLarge, revokePreviewUrl } from './utils';
+import { AttachmentPreview, isSvgFile, notifyFileTooLarge, notifySvgNotAllowed, revokePreviewUrl } from './utils';
 
 export const useChatAttachments = () => {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -12,6 +12,10 @@ export const useChatAttachments = () => {
     const newPreviews: AttachmentPreview[] = [];
 
     files.forEach((file) => {
+      if (isSvgFile(file)) {
+        notifySvgNotAllowed(file);
+        return;
+      }
       if (file.size > MAX_FILE_SIZE) {
         notifyFileTooLarge(file);
         return;
