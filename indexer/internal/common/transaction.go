@@ -11,6 +11,12 @@ const (
 	TxTypeUserContent   = 2
 )
 
+// IsValueTransferType reports whether a transaction of the given type actually
+// moves funds on chain. Only such transactions may be treated as deposits.
+func IsValueTransferType(txType int32) bool {
+	return txType == TxTypeTransferByZk || txType == TxTypeTransferByKey
+}
+
 type RawTransaction = map[string]interface{}
 
 type Transaction struct {

@@ -837,6 +837,10 @@ func (p *PostgresConnector) insertBlockAndTransactions(ctx context.Context, bloc
 			if t.ExtraInfo == "" || t.Status == nil {
 				continue
 			}
+			// Only transactions that move funds on chain can fund offers, orders or envelopes.
+			if !common.IsValueTransferType(t.TransactionType) {
+				continue
+			}
 
 			isFailed := *t.Status == (uint64)(pb.TransactionStatus_FAILED)
 			isSuccessful := *t.Status == (uint64)(pb.TransactionStatus_CONFIRMED) || *t.Status == (uint64)(pb.TransactionStatus_FINALIZED)
