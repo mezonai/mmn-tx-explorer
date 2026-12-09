@@ -164,20 +164,29 @@ func (h *OrderHandler) ListOrdersForOffer(c *gin.Context) {
 
 // GetOrderDetail godoc
 // @Summary Get order detail
-// @Description Fetch order details by id
+// @Description Fetch order details by id. Only the buyer or the seller of the order can view it.
 // @Tags orders
 // @Accept json
 // @Produce json
 // @Param id path int true "Order ID"
 // @Success 200 {object} models.Response{data=models.Order}
 // @Failure 400 {object} models.Response
+// @Failure 401 {object} models.Response
+// @Failure 403 {object} models.Response
 // @Failure 404 {object} models.Response
 // @Failure 500 {object} models.Response
+// @Security BearerAuth
 // @Router /api/v1/orders/{id} [get]
 func (h *OrderHandler) GetOrderDetail(c *gin.Context) {
 	orderID, err := utils.ParseInt64Param(c, "id")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse(http.StatusBadRequest, "invalid order id"))
+		return
+	}
+
+	walletAddress, ok := utils.GetAddressFromContext(c)
+	if !ok || walletAddress == "" {
+		c.JSON(http.StatusUnauthorized, models.ErrorResponse(http.StatusUnauthorized, "authentication required"))
 		return
 	}
 
@@ -188,6 +197,11 @@ func (h *OrderHandler) GetOrderDetail(c *gin.Context) {
 			return
 		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse(http.StatusInternalServerError, "failed to fetch order: "+err.Error()))
+		return
+	}
+
+	if !o.IsParticipant(walletAddress) {
+		c.JSON(http.StatusForbidden, models.ErrorResponse(http.StatusForbidden, "you are not the buyer or seller of this order"))
 		return
 	}
 

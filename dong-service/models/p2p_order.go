@@ -40,6 +40,19 @@ type Order struct {
 	OfferSide                 *OfferSide         `json:"side,omitempty" db:"-"`
 }
 
+// IsParticipant reports whether walletAddress is one of the two trading parties
+// of the order: the order creator or the creator of the offer it was placed on.
+// OfferCreatorWalletAddress must be populated (see OrderService.GetOrderByID).
+func (o *Order) IsParticipant(walletAddress string) bool {
+	if o == nil || walletAddress == "" {
+		return false
+	}
+	if o.OrderCreatorWalletAddress != nil && *o.OrderCreatorWalletAddress == walletAddress {
+		return true
+	}
+	return o.OfferCreatorWalletAddress != nil && *o.OfferCreatorWalletAddress == walletAddress
+}
+
 type CreateOrderRequest struct {
 	Amount        int64  `json:"amount" binding:"required"`
 	PayableAmount *int64 `json:"payable_amount,omitempty"`
