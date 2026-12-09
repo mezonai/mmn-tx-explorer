@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { isAxiosError } from 'axios';
+
 import { P2PService } from '../api';
 import { P2POrder, OrderStatus } from '../types';
 import { P2P_EVENT_TYPES } from '../constants';
@@ -8,6 +10,7 @@ export const useP2POrder = (orderId: string) => {
   const [order, setOrder] = useState<P2POrder | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isForbidden, setIsForbidden] = useState(false);
   const wsManager = useWebSocket();
 
   useEffect(() => {
@@ -22,6 +25,7 @@ export const useP2POrder = (orderId: string) => {
 
       setIsLoading(true);
       setError(null);
+      setIsForbidden(false);
 
       try {
         const data = await P2PService.getOrderById(orderId);
@@ -31,6 +35,7 @@ export const useP2POrder = (orderId: string) => {
       } catch (err) {
         if (isMounted) {
           console.error('Error fetching P2P order:', err);
+          setIsForbidden(isAxiosError(err) && err.response?.status === 403);
           setError('Unable to load order details. Please try again later.');
           setOrder(null);
         }
@@ -118,5 +123,5 @@ export const useP2POrder = (orderId: string) => {
     };
   }, [orderId, wsManager]);
 
-  return { order, isLoading, error, updateOrderStatus, refresh };
+  return { order, isLoading, error, isForbidden, updateOrderStatus, refresh };
 };

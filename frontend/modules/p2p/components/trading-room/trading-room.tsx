@@ -53,7 +53,13 @@ export const TradingRoom = ({ orderId }: TradingRoomProps) => {
   const { transfer } = useTransfer();
   const sideParam = searchParams.get('side') as TradeTypes | null;
 
-  const { order, isLoading: orderLoading, updateOrderStatus, refresh: refreshOrder } = useP2POrder(isOfferMode ? '' : orderId);
+  const {
+    order,
+    isLoading: orderLoading,
+    isForbidden: isOrderForbidden,
+    updateOrderStatus,
+    refresh: refreshOrder,
+  } = useP2POrder(isOfferMode ? '' : orderId);
   const offerIdParam = isOfferMode ? orderId : order ? String(order.offer_id) : null;
   const { offer, isLoading: offerLoading } = useP2POffer(offerIdParam);
   const { createOrder, isLoading: isCreatingOrder } = useCreateOrder();
@@ -104,8 +110,9 @@ export const TradingRoom = ({ orderId }: TradingRoomProps) => {
     if (!user?.walletAddress || !order) return null;
 
     const offerSide = order.offer_type || offer?.side;
+    const offerCreatorWallet = order.offer_creator_wallet_address || offer?.offer_creator_wallet_address;
     const isOrderCreator = order.order_creator_wallet_address === user.walletAddress;
-    const isOfferCreator = offer?.offer_creator_wallet_address === user.walletAddress;
+    const isOfferCreator = offerCreatorWallet === user.walletAddress;
 
     if (offerSide === TradeTypes.BUY) {
       // BUY Offer: Creator is BUYER, Responser (Order Creator) is SELLER
@@ -117,7 +124,8 @@ export const TradingRoom = ({ orderId }: TradingRoomProps) => {
       if (isOrderCreator) return P2P_TRADING_ROLE.BUYER;
     }
 
-    return isOrderCreator ? P2P_TRADING_ROLE.BUYER : P2P_TRADING_ROLE.SELLER;
+    // Neither the buyer nor the seller of this order: no role in the trading room.
+    return null;
   }, [user?.walletAddress, order, isOfferMode, offer, sideParam]);
 
   useEffect(() => {
@@ -313,7 +321,7 @@ export const TradingRoom = ({ orderId }: TradingRoomProps) => {
 
   const { mutate: reopenOrder, isPending: isReopening } = useReopenOrder();
 
-  if ((isOfferMode && offerLoading) || (!isOfferMode && (orderLoading || !order))) {
+  if ((isOfferMode && offerLoading) || (!isOfferMode && orderLoading)) {
     return (
       <div className="relative flex flex-col">
         <div className="bg-card border-border h-14 border-b" />
@@ -404,6 +412,26 @@ export const TradingRoom = ({ orderId }: TradingRoomProps) => {
           </div>
 
           <ChatSidebar sellerId={offer?.offer_creator_user_id || ''} />
+        </div>
+      </div>
+    );
+  }
+
+  // Only the buyer and the seller may enter an order's trading room.
+  if (isOrderForbidden || (order && !userRole)) {
+    return (
+      <div className="relative flex flex-col">
+        <div className="bg-card border-border h-14 border-b" />
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div className="text-center">
+            <h2 className="text-foreground mb-2 text-xl font-bold">Access denied</h2>
+            <p className="text-muted-foreground">
+              Only the buyer and the seller of this order can enter its trading room.
+            </p>
+            <Button className="mt-4" variant="outline" onClick={() => router.push(ROUTES.P2P)}>
+              Back to P2P
+            </Button>
+          </div>
         </div>
       </div>
     );
