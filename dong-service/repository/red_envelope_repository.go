@@ -766,9 +766,7 @@ func (r *RedEnvelopeRepository) ExecuteClaim(id, claimerWallet string, claimerUs
 			return fmt.Errorf("failed to begin reservation transaction: %w", err)
 		}
 		defer func() {
-			if err != nil {
-				_ = tx.Rollback()
-			}
+			_ = tx.Rollback()
 		}()
 
 		envelopeQuery := fmt.Sprintf(`

@@ -65,23 +65,12 @@ func (s *RedEnvelopeService) InternalUpdateStatusBatch(ctx context.Context, upda
 			var errGen error
 			if envelope.IsRandomDistribution && envelope.MinAmount != nil && envelope.MaxAmount != nil {
 				amounts, errGen = utils.GenerateRandomAmounts(envelope.TotalAmount, *envelope.MinAmount, *envelope.MaxAmount, int(envelope.TotalClaims))
-				if errGen != nil {
-					logger.Error().Err(errGen).Str("red_envelope_id", envelope.ID).Msg("Failed to generate random amounts")
-					// We continue even if amount generation fails, though this is a critical error
-				}
 			} else {
-				totalClaims := envelope.TotalClaims
-				baseAmount := envelope.TotalAmount / totalClaims
-				remainder := envelope.TotalAmount % totalClaims
-
-				amounts = make([]int64, totalClaims)
-				for i := int64(0); i < totalClaims; i++ {
-					if i < remainder {
-						amounts[i] = baseAmount + 1
-					} else {
-						amounts[i] = baseAmount
-					}
-				}
+				amounts, errGen = utils.GenerateEqualAmounts(envelope.TotalAmount, envelope.TotalClaims)
+			}
+			if errGen != nil {
+				logger.Error().Err(errGen).Str("red_envelope_id", envelope.ID).Msg("Failed to generate red envelope amounts")
+				// We continue even if amount generation fails, though this is a critical error
 			}
 
 			if errGen == nil {
