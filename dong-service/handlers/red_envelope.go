@@ -733,29 +733,27 @@ func (r *RedEnvelopeHandler) ClaimRedEnvelopeQRLegacy(c *gin.Context) {
 	c.JSON(http.StatusOK, models.SuccessResponseWithMessage(constants.MsgRedEnvelopeClaimed, nil))
 }
 func ValidateRequest(req *models.CreateRedEnvelopeRequest) error {
+	if req.TotalAmount < 1 {
+		return fmt.Errorf("totalAmount (%d) must be at least 1", req.TotalAmount)
+	}
+
+	if req.TotalClaims < 1 || req.TotalClaims > constants.MaxPaticipantCount {
+		return fmt.Errorf("totalClaims (%d) must be between 1 and %d", req.TotalClaims, constants.MaxPaticipantCount)
+	}
+
 	if req.TotalAmount < req.TotalClaims {
 		return fmt.Errorf("totalAmount (%d) must be at least equal to totalClaims (%d)", req.TotalAmount, req.TotalClaims)
 	}
 
-	if req.TotalClaims > constants.MaxPaticipantCount {
-		return fmt.Errorf("totalClaims (%d) must not exceed (%d)", req.TotalClaims, constants.MaxPaticipantCount)
+	if !req.IsRandomDistribution {
+		return nil
 	}
 
-	if req.IsRandomDistribution {
-		if *req.MinAmount > *req.MaxAmount {
-			return fmt.Errorf("minAmount (%d) don't exceed maxAmount (%d)", *req.MinAmount, *req.MaxAmount)
-		}
-
-		if req.TotalAmount < req.TotalClaims**req.MinAmount {
-			return fmt.Errorf("totalAmount (%d) not enough to divide at least %d by %d people", req.TotalAmount, *req.MinAmount, req.TotalClaims)
-		}
-
-		if req.TotalAmount > req.TotalClaims**req.MaxAmount {
-			return fmt.Errorf("totalAmount (%d) exceeds maximum distributable amount (%d * %d = %d)", req.TotalAmount, req.TotalClaims, *req.MaxAmount, req.TotalClaims**req.MaxAmount)
-		}
+	if req.MinAmount == nil || req.MaxAmount == nil {
+		return fmt.Errorf("minAmount and maxAmount are required for random distribution")
 	}
 
-	return nil
+	return utils.ValidateRandomSplit(req.TotalAmount, *req.MinAmount, *req.MaxAmount, req.TotalClaims)
 }
 
 func (r *RedEnvelopeHandler) verifyRedEnvelopeOwner(c *gin.Context, redEnvelopeID string) bool {
