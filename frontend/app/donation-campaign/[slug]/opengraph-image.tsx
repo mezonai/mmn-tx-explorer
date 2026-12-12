@@ -1,7 +1,16 @@
 import { ImageResponse } from 'next/og';
-import { DonationCampaignService } from '@/modules/donation-campaign';
-import { NumberUtil } from '@/utils';
+import QRCode from 'qrcode';
+import type { ReactNode } from 'react';
+
 import { APP_CONFIG } from '@/configs/app.config';
+import {
+  DonationCampaign,
+  DonationCampaignService,
+  ECampaignStatus,
+  getCampaignStatusLabel,
+  truncateWalletAddress,
+} from '@/modules/donation-campaign';
+import { NumberUtil } from '@/utils';
 
 export const alt = 'Campaign Preview';
 export const size = { width: 1200, height: 630 };
@@ -9,37 +18,93 @@ export const contentType = 'image/png';
 export const runtime = 'edge';
 export const revalidate = 300;
 
+const COLORS = {
+  background: '#0B1533',
+  primary: '#6941C6',
+  primaryLight: '#A78BFA',
+  text: '#FFFFFF',
+  textMuted: '#94A3B8',
+  textSubtle: '#64748B',
+  card: '#FFFFFF',
+  cardText: '#0B1533',
+} as const;
+
+const STATUS_COLORS: Record<ECampaignStatus, string> = {
+  [ECampaignStatus.Active]: '#34D399',
+  [ECampaignStatus.Draft]: '#FBBF24',
+  [ECampaignStatus.Closed]: '#94A3B8',
+};
+
+const QR_SIZE = 256;
+
+type OgFont = { name: string; data: ArrayBuffer; weight: 400 | 700; style: 'normal' };
+
+const loadFont = (url: URL) =>
+  fetch(url)
+    .then((res) => res.arrayBuffer())
+    .catch((e) => {
+      console.error('OG font load error:', e);
+      return null;
+    });
+
+const formatDate = (date: string) => {
+  const parsed = new Date(date);
+  if (!date || Number.isNaN(parsed.getTime())) return '';
+  return parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+};
+
+// Longer names get a smaller size so up to three lines fit above the stats band
+const getTitleSize = (title: string) => {
+  if (title.length <= 28) return 72;
+  if (title.length <= 56) return 58;
+  return 48;
+};
+
+function Pill({ color, background, children }: { color: string; background: string; children: ReactNode }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        marginLeft: 14,
+        padding: '6px 14px',
+        borderRadius: 999,
+        backgroundColor: background,
+        color,
+        fontSize: 16,
+        fontWeight: 700,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function Stat({ label, value, unit, large }: { label: string; value: string; unit?: string; large?: boolean }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', marginRight: 56 }}>
+      <span style={{ fontSize: 15, fontWeight: 700, letterSpacing: 2.5, color: COLORS.textSubtle }}>{label}</span>
+      <div style={{ display: 'flex', alignItems: 'baseline', marginTop: 8 }}>
+        <span style={{ fontSize: large ? 56 : 36, fontWeight: 700, lineHeight: 1, letterSpacing: large ? -1.5 : -0.5 }}>
+          {value}
+        </span>
+        {unit && <span style={{ marginLeft: 10, fontSize: large ? 22 : 18, color: COLORS.textMuted }}>{unit}</span>}
+      </div>
+    </div>
+  );
+}
+
 export default async function Image({ params }: { params: Promise<{ slug: string }> }) {
   try {
-    const fontDataRegularPromise = fetch(
-      new URL(
-        '../../../assets/font/UcCO3FwrK3iLTeHuS_fvQtMwCp50KnMw2boKoduKmMEVuLyfAZ9hjp-Ek-_EeA.woff',
-        import.meta.url
-      )
-    ).then((res) => res.arrayBuffer());
-
-    const fontDataBoldPromise = fetch(
-      new URL(
-        '../../../assets/font/UcCO3FwrK3iLTeHuS_fvQtMwCp50KnMw2boKoduKmMEVuFuYAZ9hjp-Ek-_EeA.woff',
-        import.meta.url
-      )
-    ).then((res) => res.arrayBuffer());
-
-    const [fontDataRegular, fontDataBold] = await Promise.all([
-      fontDataRegularPromise.catch((e) => {
-        console.error('OG Font Regular load error:', e);
-        return null;
-      }),
-      fontDataBoldPromise.catch((e) => {
-        console.error('OG Font Bold load error:', e);
-        return null;
-      }),
+    const [fontRegular, fontBold] = await Promise.all([
+      loadFont(new URL('../../../assets/font/Inter-Regular.ttf', import.meta.url)),
+      loadFont(new URL('../../../assets/font/Inter-Bold.ttf', import.meta.url)),
     ]);
 
     const { slug } = await params;
     const isNumericId = /^\d+$/.test(slug);
 
-    let campaign = null;
+    let campaign: DonationCampaign | null = null;
     try {
       campaign = isNumericId
         ? await DonationCampaignService.getCampaignById(slug)
@@ -48,170 +113,234 @@ export default async function Image({ params }: { params: Promise<{ slug: string
       console.error('OG DB Error:', e);
     }
 
-    const {
-      name = `Campaign ${slug}`,
-      goal = 1000,
-      total_amount: current = 0,
-      end_date: endDate = '',
-      donation_wallet: walletAddress = '',
-    } = campaign || {};
+    const name = campaign?.name || `Campaign ${slug}`;
+    const goal = campaign?.goal;
+    const raised = campaign?.total_amount ?? 0;
+    const supporters = campaign?.total_contributors ?? 0;
+    const walletAddress = campaign?.donation_wallet ?? '';
+    const status = campaign?.status;
+    const isClosed = status === ECampaignStatus.Closed;
 
-    const hasWallet = !!walletAddress;
-    const percentage = (NumberUtil.scaleDown(current) / (goal || 1)) * 100;
-    const progress = Math.min(100, Math.max(2, Math.round(percentage)));
+    // goal is optional: the backend omits it or sends 0 when the campaign has no target
+    const hasGoal = typeof goal === 'number' && goal > 0;
+    const percentage = hasGoal ? (NumberUtil.scaleDown(raised) / goal) * 100 : 0;
+    const percentLabel = percentage > 0 && percentage < 1 ? '<1%' : `${Math.round(percentage)}%`;
+    const progressWidth = percentage > 0 ? Math.min(100, Math.max(2, percentage)) : 0;
 
-    const formatDate = (date: string) => {
+    const endDateLabel = formatDate(campaign?.end_date ?? '');
+    const hasEnded = !!endDateLabel && new Date(campaign?.end_date ?? '').getTime() < Date.now();
+
+    // Same payload as the QR on the campaign page (donation-sidebar.tsx); generated locally so the
+    // payment address never depends on a third-party image service
+    let qrSrc = '';
+    if (walletAddress && !isClosed) {
       try {
-        if (!date) return '';
-        return new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-      } catch {
-        return '';
+        const svg = await QRCode.toString(JSON.stringify({ type: 'transfer_wallet', wallet_address: walletAddress }), {
+          type: 'svg',
+          errorCorrectionLevel: 'M',
+          margin: 1,
+          color: { dark: COLORS.cardText, light: COLORS.card },
+        });
+        qrSrc = `data:image/svg+xml;base64,${btoa(svg)}`;
+      } catch (e) {
+        console.error('OG QR error:', e);
       }
-    };
-
-    const PRIMARY = '#6941c6';
-    const PRIMARY_LIGHT = '#8b5cf6';
-    const DARK = '#0B1533';
-    const DARK_LIGHT = '#1e293b';
-
-    let qrCodeData = '';
-    if (hasWallet) {
-      const qrObject = { type: 'transfer_wallet', wallet_address: walletAddress };
-      const qrDataStr = encodeURIComponent(JSON.stringify(qrObject));
-      qrCodeData = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${qrDataStr}&color=ffffff&bgcolor=1e293b&margin=1`;
     }
+    const showQr = !!qrSrc;
+
+    const fonts: OgFont[] = [];
+    if (fontRegular) fonts.push({ name: 'Inter', data: fontRegular, weight: 400, style: 'normal' });
+    if (fontBold) fonts.push({ name: 'Inter', data: fontBold, weight: 700, style: 'normal' });
 
     return new ImageResponse(
-      <div tw="flex flex-col w-full h-full relative text-white" style={{ backgroundColor: DARK }}>
-        <div tw="flex flex-row w-full h-full p-16 items-center z-10">
-          {/* Left Content Section */}
-          <div tw="flex flex-col flex-1 h-full justify-between pr-12">
-            <div tw="flex flex-col">
-              <div tw="flex items-center mb-6">
-                <span tw="font-bold tracking-[0.3em] text-sm uppercase" style={{ color: PRIMARY_LIGHT }}>
-                  Mezon Dong Campaign
-                </span>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          width: '100%',
+          height: '100%',
+          backgroundColor: COLORS.background,
+          // Satori ignores radial-gradient positions, so the corner glows are linear
+          backgroundImage: 'linear-gradient(135deg, #25155F 0%, #0B1533 45%, #0B1533 70%, #1A1550 100%)',
+          color: COLORS.text,
+          fontFamily: 'Inter',
+        }}
+      >
+        {/* Hero: campaign identity + QR */}
+        <div style={{ display: 'flex', flex: 1, minHeight: 0, padding: '52px 64px 36px' }}>
+          <div
+            style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, paddingRight: showQr ? 48 : 0 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center' }}>
+              <span style={{ fontSize: 18, fontWeight: 700, letterSpacing: 3, color: COLORS.primaryLight }}>
+                MEZON DONG
+              </span>
+              {status !== undefined && (
+                <Pill color={COLORS.text} background="rgba(255, 255, 255, 0.08)">
+                  <div
+                    style={{
+                      width: 8,
+                      height: 8,
+                      marginRight: 8,
+                      borderRadius: 999,
+                      backgroundColor: STATUS_COLORS[status] ?? COLORS.textMuted,
+                    }}
+                  />
+                  {getCampaignStatusLabel(status)}
+                </Pill>
+              )}
+              {campaign?.verified && (
+                <Pill color={COLORS.primaryLight} background="rgba(139, 92, 246, 0.16)">
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke={COLORS.primaryLight}
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ marginRight: 6 }}
+                  >
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                  Verified
+                </Pill>
+              )}
+            </div>
+
+            <div
+              style={{
+                display: 'block',
+                marginTop: 28,
+                fontSize: getTitleSize(name),
+                fontWeight: 700,
+                lineHeight: 1.1,
+                letterSpacing: -1.5,
+                lineClamp: 3,
+              }}
+            >
+              {name}
+            </div>
+
+            {endDateLabel && (
+              <div style={{ display: 'flex', marginTop: 16, fontSize: 22, color: COLORS.textMuted }}>
+                {`${hasEnded ? 'Ended' : 'Ends'} ${endDateLabel}`}
               </div>
+            )}
 
-              <h1 tw="text-[68px] font-bold leading-[1.1] m-0 mb-6 tracking-tight">{name}</h1>
+            {!campaign && (
+              <div style={{ display: 'flex', marginTop: 'auto', fontSize: 22, color: COLORS.textMuted }}>
+                Open the link to view this campaign
+              </div>
+            )}
+          </div>
 
-              {endDate && (
-                <div tw="flex items-center">
-                  <div tw="h-1.5 w-1.5 rounded-full mr-3 bg-[#00f5ff]" />
-                  <span tw="text-gray-400 text-xl font-medium">Campaign ends {formatDate(endDate)}</span>
+          {showQr && (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  padding: 16,
+                  borderRadius: 24,
+                  backgroundColor: COLORS.card,
+                  boxShadow: '0 16px 48px rgba(105, 65, 198, 0.45)',
+                }}
+              >
+                <img src={qrSrc} width={QR_SIZE} height={QR_SIZE} alt="Donation QR code" />
+              </div>
+              <span style={{ marginTop: 14, fontSize: 20, fontWeight: 700 }}>Scan to donate</span>
+              <span style={{ marginTop: 2, fontSize: 15, color: COLORS.textMuted }}>
+                {truncateWalletAddress(walletAddress)}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Stats band */}
+        {campaign && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              padding: '30px 64px 40px',
+              backgroundColor: 'rgba(255, 255, 255, 0.04)',
+              borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'stretch' }}>
+              <Stat
+                label="RAISED"
+                value={NumberUtil.formatWithCommasAndScaleShort(raised)}
+                unit={APP_CONFIG.CHAIN_SYMBOL}
+                large
+              />
+              {hasGoal && (
+                <Stat
+                  label="GOAL"
+                  value={NumberUtil.formatWithCommasAndScaleShort(goal, 1)}
+                  unit={APP_CONFIG.CHAIN_SYMBOL}
+                />
+              )}
+              {supporters > 0 && <Stat label="SUPPORTERS" value={supporters.toLocaleString('en-US')} />}
+              {hasGoal && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-end',
+                    marginLeft: 'auto',
+                  }}
+                >
+                  <span style={{ fontSize: 15, fontWeight: 700, letterSpacing: 2.5, color: COLORS.textSubtle }}>
+                    FUNDED
+                  </span>
+                  <span
+                    style={{
+                      marginTop: 8,
+                      fontSize: 56,
+                      fontWeight: 700,
+                      lineHeight: 1,
+                      letterSpacing: -1.5,
+                      color: COLORS.primaryLight,
+                    }}
+                  >
+                    {percentLabel}
+                  </span>
                 </div>
               )}
             </div>
 
-            <div tw="flex flex-col mt-auto">
-              <div tw="flex flex-col mb-6">
-                <div tw="flex items-baseline">
-                  <span tw="text-7xl font-bold mr-4" style={{ color: 'white' }}>
-                    {NumberUtil.formatWithCommasAndScale(current)}
-                  </span>
-                  <span tw="text-2xl text-gray-400 font-medium uppercase tracking-wider">
-                    {APP_CONFIG.CHAIN_SYMBOL} RAISED
-                  </span>
-                </div>
-              </div>
-
-              <div tw="flex flex-col w-full">
-                <div tw="flex justify-between mb-4 items-end">
-                  <span tw="text-gray-400 text-xl">
-                    Target:{' '}
-                    <span tw="text-white font-bold">
-                      {NumberUtil.formatWithCommas(goal)} {APP_CONFIG.CHAIN_SYMBOL}
-                    </span>
-                  </span>
-                  <span tw="text-2xl font-bold" style={{ color: PRIMARY_LIGHT }}>
-                    {Math.round(percentage)}% Funded
-                  </span>
-                </div>
-
-                {/* Progress Bar */}
-                <div tw="flex w-full h-5 rounded-full relative overflow-hidden bg-white/5 border border-white/10">
-                  <div
-                    tw="flex h-full rounded-full"
-                    style={{
-                      width: `${progress}%`,
-                      background: `linear-gradient(to right, ${PRIMARY}, ${PRIMARY_LIGHT})`,
-                      boxShadow: `0 0 20px ${PRIMARY}44`,
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Right QR Section */}
-          {hasWallet && (
-            <div
-              tw="flex flex-col w-[380px] h-full relative items-center justify-center"
-              style={{ backgroundColor: PRIMARY }}
-            >
+            {hasGoal && (
               <div
-                tw="flex flex-col w-full bg-white/5 border border-white/10 rounded-[40px] p-10 items-center justify-center relative"
-                style={{ backgroundColor: `${DARK_LIGHT}CC` }}
+                style={{
+                  display: 'flex',
+                  width: '100%',
+                  height: 10,
+                  marginTop: 22,
+                  borderRadius: 999,
+                  backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                }}
               >
                 <div
-                  tw="flex p-5 rounded-3xl border shadow-2xl relative"
-                  style={{ backgroundColor: DARK_LIGHT, borderColor: `${PRIMARY}66` }}
-                >
-                  {/* QR Code Container */}
-                  <img src={qrCodeData} width="220" height="220" alt="QR Code" style={{ display: 'block' }} />
-
-                  {/* Decorative corners */}
-                  <div
-                    tw="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 rounded-tl-lg"
-                    style={{ borderColor: PRIMARY_LIGHT }}
-                  />
-                  <div
-                    tw="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 rounded-br-lg"
-                    style={{ borderColor: PRIMARY_LIGHT }}
-                  />
-                </div>
-
-                <div tw="flex flex-col items-center mt-10 text-center">
-                  <div
-                    tw="flex px-4 py-1.5 rounded-full mb-4 border"
-                    style={{ backgroundColor: `${PRIMARY}22`, borderColor: `${PRIMARY}44` }}
-                  >
-                    <span tw="text-xs font-bold uppercase tracking-widest" style={{ color: PRIMARY_LIGHT }}>
-                      Mezon Network
-                    </span>
-                  </div>
-                  <span tw="text-2xl font-bold text-white mb-2">Scan to Support</span>
-                  <span tw="text-gray-400 text-sm">Transfer direct to campaign wallet</span>
-                </div>
+                  style={{
+                    display: 'flex',
+                    width: `${progressWidth}%`,
+                    height: '100%',
+                    borderRadius: 999,
+                    backgroundImage: `linear-gradient(90deg, ${COLORS.primary}, ${COLORS.primaryLight})`,
+                  }}
+                />
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>,
       {
         ...size,
-        fonts: [
-          ...(fontDataRegular
-            ? [
-                {
-                  name: 'Inter',
-                  data: fontDataRegular,
-                  style: 'normal' as const,
-                  weight: 400 as const,
-                },
-              ]
-            : []),
-          ...(fontDataBold
-            ? [
-                {
-                  name: 'Inter',
-                  data: fontDataBold,
-                  style: 'normal' as const,
-                  weight: 700 as const,
-                },
-              ]
-            : []),
-        ],
+        // Without any font, fall back to @vercel/og's built-in font instead of failing the render
+        fonts: fonts.length ? fonts : undefined,
       }
     );
   } catch (error) {
