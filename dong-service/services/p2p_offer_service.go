@@ -416,7 +416,7 @@ func (s *OfferService) releaseIntermediaryWallet(ctx context.Context, walletAddr
 
 func (s *OfferService) ReleaseIntermediaryWalletIfOfferComplete(ctx context.Context, offerID int64, tx *sql.Tx) {
 	updatedOffer, getErr := s.repo.GetOfferByIDForUpdate(ctx, offerID, tx)
-	if getErr == nil && updatedOffer != nil && updatedOffer.AvailableAmount.Sign() == 0 {
+	if getErr == nil && updatedOffer != nil && updatedOffer.Status == constants.TradingCompleted {
 		if updatedOffer.IntermediaryWalletAddress != nil && *updatedOffer.IntermediaryWalletAddress != "" {
 			s.releaseIntermediaryWallet(ctx, *updatedOffer.IntermediaryWalletAddress)
 		}
