@@ -281,6 +281,154 @@ func (_c *MockIOrchestratorStorage_StoreBlockFailures_Call) RunAndReturn(run fun
 	return _c
 }
 
+// GetLastCommittedBlockNumber provides a mock function with given fields: chainID
+func (_m *MockIOrchestratorStorage) GetLastCommittedBlockNumber(chainID *big.Int) (*big.Int, error) {
+	ret := _m.Called(chainID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetLastCommittedBlockNumber")
+	}
+
+	var r0 *big.Int
+	var r1 error
+	if rf, ok := ret.Get(0).(func(*big.Int) (*big.Int, error)); ok {
+		return rf(chainID)
+	}
+	if rf, ok := ret.Get(0).(func(*big.Int) *big.Int); ok {
+		r0 = rf(chainID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*big.Int)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(*big.Int) error); ok {
+		r1 = rf(chainID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+type MockIOrchestratorStorage_GetLastCommittedBlockNumber_Call struct {
+	*mock.Call
+}
+
+func (_e *MockIOrchestratorStorage_Expecter) GetLastCommittedBlockNumber(chainID interface{}) *MockIOrchestratorStorage_GetLastCommittedBlockNumber_Call {
+	return &MockIOrchestratorStorage_GetLastCommittedBlockNumber_Call{Call: _e.mock.On("GetLastCommittedBlockNumber", chainID)}
+}
+
+func (_c *MockIOrchestratorStorage_GetLastCommittedBlockNumber_Call) Return(_a0 *big.Int, _a1 error) *MockIOrchestratorStorage_GetLastCommittedBlockNumber_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+// SetLastCommittedBlockNumber provides a mock function with given fields: chainID, blockNumber
+func (_m *MockIOrchestratorStorage) SetLastCommittedBlockNumber(chainID *big.Int, blockNumber *big.Int) error {
+	ret := _m.Called(chainID, blockNumber)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SetLastCommittedBlockNumber")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(*big.Int, *big.Int) error); ok {
+		r0 = rf(chainID, blockNumber)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+type MockIOrchestratorStorage_SetLastCommittedBlockNumber_Call struct {
+	*mock.Call
+}
+
+func (_e *MockIOrchestratorStorage_Expecter) SetLastCommittedBlockNumber(chainID interface{}, blockNumber interface{}) *MockIOrchestratorStorage_SetLastCommittedBlockNumber_Call {
+	return &MockIOrchestratorStorage_SetLastCommittedBlockNumber_Call{Call: _e.mock.On("SetLastCommittedBlockNumber", chainID, blockNumber)}
+}
+
+func (_c *MockIOrchestratorStorage_SetLastCommittedBlockNumber_Call) Return(_a0 error) *MockIOrchestratorStorage_SetLastCommittedBlockNumber_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+// GetLastPolledBlockNumber provides a mock function with given fields: chainID
+func (_m *MockIOrchestratorStorage) GetLastPolledBlockNumber(chainID *big.Int) (*big.Int, error) {
+	ret := _m.Called(chainID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetLastPolledBlockNumber")
+	}
+
+	var r0 *big.Int
+	var r1 error
+	if rf, ok := ret.Get(0).(func(*big.Int) (*big.Int, error)); ok {
+		return rf(chainID)
+	}
+	if rf, ok := ret.Get(0).(func(*big.Int) *big.Int); ok {
+		r0 = rf(chainID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*big.Int)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(*big.Int) error); ok {
+		r1 = rf(chainID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+type MockIOrchestratorStorage_GetLastPolledBlockNumber_Call struct {
+	*mock.Call
+}
+
+func (_e *MockIOrchestratorStorage_Expecter) GetLastPolledBlockNumber(chainID interface{}) *MockIOrchestratorStorage_GetLastPolledBlockNumber_Call {
+	return &MockIOrchestratorStorage_GetLastPolledBlockNumber_Call{Call: _e.mock.On("GetLastPolledBlockNumber", chainID)}
+}
+
+func (_c *MockIOrchestratorStorage_GetLastPolledBlockNumber_Call) Return(_a0 *big.Int, _a1 error) *MockIOrchestratorStorage_GetLastPolledBlockNumber_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+// SetLastPolledBlockNumber provides a mock function with given fields: chainID, blockNumber
+func (_m *MockIOrchestratorStorage) SetLastPolledBlockNumber(chainID *big.Int, blockNumber *big.Int) error {
+	ret := _m.Called(chainID, blockNumber)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SetLastPolledBlockNumber")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(*big.Int, *big.Int) error); ok {
+		r0 = rf(chainID, blockNumber)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+type MockIOrchestratorStorage_SetLastPolledBlockNumber_Call struct {
+	*mock.Call
+}
+
+func (_e *MockIOrchestratorStorage_Expecter) SetLastPolledBlockNumber(chainID interface{}, blockNumber interface{}) *MockIOrchestratorStorage_SetLastPolledBlockNumber_Call {
+	return &MockIOrchestratorStorage_SetLastPolledBlockNumber_Call{Call: _e.mock.On("SetLastPolledBlockNumber", chainID, blockNumber)}
+}
+
+func (_c *MockIOrchestratorStorage_SetLastPolledBlockNumber_Call) Return(_a0 error) *MockIOrchestratorStorage_SetLastPolledBlockNumber_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
 // NewMockIOrchestratorStorage creates a new instance of MockIOrchestratorStorage. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewMockIOrchestratorStorage(t interface {

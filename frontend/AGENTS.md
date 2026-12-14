@@ -24,18 +24,18 @@ This folder is the production Next.js frontend. Treat `uiux/` in the repo root a
 ## Commands
 
 ```bash
-npm install
-npm run dev
-npm run lint
-npm run lint:fix
-npm run format
-npm run format:check
-npm run build
+yarn install
+yarn dev
+yarn lint
+yarn lint:fix
+yarn format
+yarn format:check
+yarn build
 ```
 
 ## Verify Before Finish
 
 ```bash
-npm run lint
-npm run build
+yarn lint
+yarn build
 ```

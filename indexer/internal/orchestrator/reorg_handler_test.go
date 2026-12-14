@@ -187,6 +187,15 @@ func TestFindReorgEndIndex(t *testing.T) {
 			},
 			expectedIndex: 3,
 		},
+		{
+			name: "Sparse block headers across empty slots do not error",
+			reversedBlockHeaders: []common.BlockHeader{
+				{Number: big.NewInt(50), Hash: "hash50", ParentHash: "poh49"},
+				{Number: big.NewInt(10), Hash: "hash10", ParentHash: "poh9"},
+				{Number: big.NewInt(1), Hash: "hash1", ParentHash: "poh0"},
+			},
+			expectedIndex: -1,
+		},
 	}
 
 	for _, tt := range tests {

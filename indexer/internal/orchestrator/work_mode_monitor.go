@@ -142,9 +142,16 @@ func (m *WorkModeMonitor) broadcastWorkMode(mode WorkMode) {
 }
 
 func (m *WorkModeMonitor) determineWorkMode(ctx context.Context) (WorkMode, error) {
-	lastCommittedBlock, err := m.storage.MainStorage.GetMaxBlockNumber(m.rpc.GetChainID())
+	chainID := m.rpc.GetChainID()
+	lastCommittedBlock, err := m.storage.MainStorage.GetMaxBlockNumber(chainID)
 	if err != nil {
 		return "", err
+	}
+
+	if m.storage.OrchestratorStorage != nil {
+		if cursor, cErr := m.storage.OrchestratorStorage.GetLastCommittedBlockNumber(chainID); cErr == nil && cursor != nil && cursor.Cmp(lastCommittedBlock) > 0 {
+			lastCommittedBlock = cursor
+		}
 	}
 
 	if lastCommittedBlock.Sign() == 0 {

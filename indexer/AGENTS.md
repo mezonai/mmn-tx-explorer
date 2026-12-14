@@ -18,7 +18,10 @@ This folder is the blockchain indexer. Prefer changes limited to `indexer/` unle
 ## Working Rules
 
 - Keep `cmd/` thin; place business logic in `internal/`
-- Preserve reorg safety and idempotent sync behavior
+- Preserve idempotent sparse block sync behavior: MMN omits finalized empty blocks, so `blocks.block_number` has gaps; never assume consecutive `+1` block numbers
+- Persist sync progress in the PostgreSQL `cursors` table (`committer` and `poller` cursor types) rather than relying solely on `MAX(block_number)`
+- `reorgHandler` is disabled by default for MMN (BFT finality + sparse non-empty blocks)
+- Block detail API returns `prev_block_number` and `next_block_number` from nearest indexed non-empty blocks (`transaction_count > 0`) for explorer navigation
 - When storage interfaces change, update mocks and affected tests
 - When schema changes are made, include migrations and verify scans still match models
 - Use structured logging with zerolog
@@ -31,9 +34,9 @@ go build -o main -tags=production
 ./main migrate-postgres
 ./main orchestrator
 ./main api
-./main sync_blocks
+./main sync-blocks
 ./main validate
-./main validate_and_fix
+./main validateAndFix
 ```
 
 ## Verify Before Finish

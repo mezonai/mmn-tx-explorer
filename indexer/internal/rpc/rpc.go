@@ -73,10 +73,13 @@ func Initialize() (IRPCClient, error) {
 }
 
 func (rpc *Client) GetFullBlocks(ctx context.Context, blockNumbers []*big.Int) []GetFullBlockResult {
+	if len(blockNumbers) == 0 {
+		return []GetFullBlockResult{}
+	}
+
 	if rpc.mmnService == nil {
-		return []GetFullBlockResult{{
-			Error: fmt.Errorf("MMNGrpcService not available"),
-		}}
+		err := fmt.Errorf("MMNGrpcService not available")
+		return makeFullBlockErrorResults(blockNumbers, err)
 	}
 
 	nums := make([]uint64, len(blockNumbers))
@@ -91,18 +94,14 @@ func (rpc *Client) GetFullBlocks(ctx context.Context, blockNumbers []*big.Int) [
 			Interface("requested_block_numbers", blockNumbers).
 			Err(err).
 			Msg("GetFullBlocks: MMN service error - failed to get blocks")
-		return []GetFullBlockResult{{
-			Error: fmt.Errorf("failed to get full block: %v", err),
-		}}
+		return makeFullBlockErrorResults(blockNumbers, fmt.Errorf("failed to get full block: %w", err))
 	}
 
-	// Log MMN service response details
 	log.Info().
 		Int("requested_blocks", len(blockNumbers)).
 		Int("response_blocks_count", len(res.Blocks)).
 		Msg("GetFullBlocks: MMN service response received")
 
-	// Log first and last requested block numbers for easier tracking
 	if len(blockNumbers) > 0 {
 		log.Debug().
 			Str("first_requested_block", blockNumbers[0].String()).
@@ -110,83 +109,17 @@ func (rpc *Client) GetFullBlocks(ctx context.Context, blockNumbers []*big.Int) [
 			Msg("GetFullBlocks: requested block range")
 	}
 
-	rawBlocks := make([]RPCFetchBatchResult[*big.Int, common.RawBlock], len(blockNumbers))
-
-	successfulBlocks := 0
-	failedBlocks := 0
-
-	for i, blk := range res.Blocks {
-		if i >= len(blockNumbers) {
-			log.Warn().
-				Int("index", i).
-				Int("response_blocks_length", len(res.Blocks)).
-				Int("requested_blocks_length", len(blockNumbers)).
-				Msg("GetFullBlocks: response has more blocks than requested - index out of range")
-			break
-		}
-
-		if blk != nil {
-			rawBlock := convertPBBlockToRawBlock(blk)
-			rawBlocks[i] = RPCFetchBatchResult[*big.Int, common.RawBlock]{
-				Key:    blockNumbers[i],
-				Result: rawBlock,
-				Error:  nil,
-			}
-			successfulBlocks++
-			log.Debug().
-				Int("index", i).
-				Str("block_number", blockNumbers[i].String()).
-				Msg("GetFullBlocks: successfully processed block")
-		} else {
-			failedBlocks++
-			log.Warn().
-				Int("index", i).
-				Str("requestedBlock", blockNumbers[i].String()).
-				Int("response_blocks_length", len(res.Blocks)).
-				Int("requested_blocks_length", len(blockNumbers)).
-				Msg("GetFullBlocks: received nil block from MMN service - block may not exist")
-			rawBlocks[i] = RPCFetchBatchResult[*big.Int, common.RawBlock]{
-				Key:    blockNumbers[i],
-				Result: nil,
-				Error:  fmt.Errorf("block not found"),
-			}
-		}
+	// Map returned blocks by their actual Slot (MMN omits finalized empty blocks).
+	rawBlocks := convertPBBlocksToBatchResults(res.Blocks)
+	if len(rawBlocks) == 0 {
+		log.Debug().
+			Int("requested_blocks", len(blockNumbers)).
+			Msg("GetFullBlocks: all requested finalized slots were empty")
+		return []GetFullBlockResult{}
 	}
-
-	// Handle case where response has fewer blocks than requested
-	if len(res.Blocks) < len(blockNumbers) {
-		log.Warn().
-			Int("response_blocks_count", len(res.Blocks)).
-			Int("requested_blocks_count", len(blockNumbers)).
-			Int("missing_blocks", len(blockNumbers)-len(res.Blocks)).
-			Msg("GetFullBlocks: MMN service returned fewer blocks than requested")
-
-		// Mark missing blocks as failed
-		for i := len(res.Blocks); i < len(blockNumbers); i++ {
-			failedBlocks++
-			rawBlocks[i] = RPCFetchBatchResult[*big.Int, common.RawBlock]{
-				Key:    blockNumbers[i],
-				Result: nil,
-				Error:  fmt.Errorf("block not returned by MMN service"),
-			}
-			log.Warn().
-				Int("index", i).
-				Str("block_number", blockNumbers[i].String()).
-				Msg("GetFullBlocks: block missing from MMN response")
-		}
-	}
-
-	log.Info().
-		Int("requested_blocks", len(blockNumbers)).
-		Int("response_blocks", len(res.Blocks)).
-		Int("successful_blocks", successfulBlocks).
-		Int("failed_blocks", failedBlocks).
-		Msg("GetFullBlocks: block processing summary")
 
 	results := SerializeFullBlocks(rpc.chainID, rawBlocks, nil, nil, nil)
 
-	// Final summary: count successful vs failed results
-	unknown := "unknown"
 	finalSuccessfulCount := 0
 	finalFailedCount := 0
 	var failedBlockNumbers []string
@@ -195,37 +128,18 @@ func (rpc *Client) GetFullBlocks(ctx context.Context, blockNumbers []*big.Int) [
 		r := &results[idx]
 		if r.Error != nil {
 			finalFailedCount++
-			if idx < len(rawBlocks) {
-				failedBlockNumbers = append(failedBlockNumbers, rawBlocks[idx].Key.String())
+			if r.BlockNumber != nil {
+				failedBlockNumbers = append(failedBlockNumbers, r.BlockNumber.String())
 			}
 			log.Warn().
 				Int("idx", idx).
-				Str("requestedBlock", func() string {
-					if idx < len(rawBlocks) {
-						return rawBlocks[idx].Key.String()
-					}
-					return unknown
-				}()).
 				Err(r.Error).
 				Msg("GetFullBlocks: result has error")
 		} else if r.BlockNumber != nil {
 			finalSuccessfulCount++
 		}
-
-		if r.BlockNumber == nil {
-			log.Warn().
-				Int("idx", idx).
-				Str("requestedBlock", func() string {
-					if idx < len(rawBlocks) {
-						return rawBlocks[idx].Key.String()
-					}
-					return unknown
-				}()).
-				Msg("GetFullBlocks: result has nil BlockNumber")
-		}
 	}
 
-	// Final summary log
 	log.Info().
 		Int("requested_blocks", len(blockNumbers)).
 		Int("results_count", len(results)).
@@ -240,6 +154,33 @@ func (rpc *Client) GetFullBlocks(ctx context.Context, blockNumbers []*big.Int) [
 		Msg("GetFullBlocks: final results summary")
 
 	return results
+}
+
+func makeFullBlockErrorResults(blockNumbers []*big.Int, err error) []GetFullBlockResult {
+	results := make([]GetFullBlockResult, len(blockNumbers))
+	for i, bn := range blockNumbers {
+		results[i] = GetFullBlockResult{
+			BlockNumber: bn,
+			Error:       err,
+		}
+	}
+	return results
+}
+
+func convertPBBlocksToBatchResults(blocks []*pb.Block) []RPCFetchBatchResult[*big.Int, common.RawBlock] {
+	rawBlocks := make([]RPCFetchBatchResult[*big.Int, common.RawBlock], 0, len(blocks))
+	for _, blk := range blocks {
+		if blk == nil {
+			continue
+		}
+		slotBig := new(big.Int).SetUint64(blk.Slot)
+		rawBlocks = append(rawBlocks, RPCFetchBatchResult[*big.Int, common.RawBlock]{
+			Key:    slotBig,
+			Result: convertPBBlockToRawBlock(blk),
+			Error:  nil,
+		})
+	}
+	return rawBlocks
 }
 
 func (rpc *Client) GetLatestBlockNumber(ctx context.Context) (*big.Int, error) {

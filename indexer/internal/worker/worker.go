@@ -104,7 +104,11 @@ func (w *Worker) Run(ctx context.Context, blockNumbers []*big.Int) []rpc.GetFull
 	resultsCh := make(chan []rpc.GetFullBlockResult, blockCount)
 
 	// Create a semaphore channel to limit concurrent goroutines
-	sem := make(chan struct{}, blockPerRequestConfig.ConcurrentRequests)
+	concurrentRequests := blockPerRequestConfig.ConcurrentRequests
+	if concurrentRequests <= 0 {
+		concurrentRequests = 1
+	}
+	sem := make(chan struct{}, concurrentRequests)
 
 	log.Debug().Msgf("Worker Processing %d blocks in %d chunks of max %d blocks", blockCount, len(chunks), w.rpc.GetBlocksPerRequest().Blocks)
 
