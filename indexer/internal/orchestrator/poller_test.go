@@ -2,14 +2,17 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"testing"
 
 	config "github.com/mezonai/mmn-tx-explorer/indexer/configs"
+	"github.com/mezonai/mmn-tx-explorer/indexer/internal/common"
 	"github.com/mezonai/mmn-tx-explorer/indexer/internal/rpc"
 	"github.com/mezonai/mmn-tx-explorer/indexer/internal/storage"
 	"github.com/mezonai/mmn-tx-explorer/indexer/test/mocks"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 )
 
 // setupTestConfig initializes the global config for testing
@@ -684,4 +687,111 @@ func TestPoll_EmptyRangePersistsPollerCursorAndDoesNotTriggerPollLimit(t *testin
 	assert.False(t, poller.reachedPollLimit(lastPolled))
 	assert.False(t, poller.reachedPollLimit(nil))
 	mockOrchestratorStorage.AssertExpectations(t)
+}
+
+func TestPoll_StagingErrorDoesNotAdvanceCursorOrLastPolledBlock(t *testing.T) {
+	setupTestConfig()
+	mockRPC := &mocks.MockIRPCClient{}
+	mockStagingStorage := &mocks.MockIStagingStorage{}
+	mockMainStorage := &mocks.MockIMainStorage{}
+	mockOrchestratorStorage := &mocks.MockIOrchestratorStorage{}
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		OrchestratorStorage: mockOrchestratorStorage,
+		StagingStorage:      mockStagingStorage,
+	}
+
+	chainID := big.NewInt(1)
+	blockNumbers := []*big.Int{big.NewInt(101), big.NewInt(102)}
+
+	mockRPC.On("GetChainID").Return(chainID)
+	mockRPC.On("GetBlocksPerRequest").Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+	mockRPC.On("GetFullBlocks", context.Background(), blockNumbers).Return([]rpc.GetFullBlockResult{
+		{
+			BlockNumber: big.NewInt(102),
+			Data: common.BlockData{
+				Block: common.Block{ChainID: chainID, Number: big.NewInt(102)},
+			},
+		},
+	})
+	mockStagingStorage.On("InsertStagingData", mock.Anything).Return(fmt.Errorf("staging db unavailable"))
+	mockOrchestratorStorage.On("StoreBlockFailures", mock.Anything).Return(nil)
+
+	poller := NewBoundlessPoller(mockRPC, mockStorage)
+	poller.lastPolledBlock = big.NewInt(100)
+
+	lastPolled := poller.Poll(context.Background(), blockNumbers)
+
+	assert.Nil(t, lastPolled)
+	assert.Equal(t, big.NewInt(100), poller.lastPolledBlock)
+	mockOrchestratorStorage.AssertNotCalled(t, "SetLastPolledBlockNumber", mock.Anything, mock.Anything)
+}
+
+func TestPoll_CanceledContextDoesNotAdvanceCursorOrLastPolledBlock(t *testing.T) {
+	setupTestConfig()
+	mockRPC := &mocks.MockIRPCClient{}
+	mockStagingStorage := &mocks.MockIStagingStorage{}
+	mockMainStorage := &mocks.MockIMainStorage{}
+	mockOrchestratorStorage := &mocks.MockIOrchestratorStorage{}
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		OrchestratorStorage: mockOrchestratorStorage,
+		StagingStorage:      mockStagingStorage,
+	}
+
+	blockNumbers := []*big.Int{big.NewInt(101), big.NewInt(102)}
+	mockRPC.On("GetBlocksPerRequest").Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	poller := NewBoundlessPoller(mockRPC, mockStorage)
+	poller.lastPolledBlock = big.NewInt(100)
+
+	lastPolled := poller.Poll(ctx, blockNumbers)
+
+	assert.Nil(t, lastPolled)
+	assert.Equal(t, big.NewInt(100), poller.lastPolledBlock)
+	mockOrchestratorStorage.AssertNotCalled(t, "SetLastPolledBlockNumber", mock.Anything, mock.Anything)
+	mockStagingStorage.AssertNotCalled(t, "InsertStagingData", mock.Anything)
+}
+
+func TestPoll_RPCErrorDoesNotAdvanceLastPolledBlock_NextRangeRetriesFailedRange(t *testing.T) {
+	setupTestConfig()
+	mockRPC := &mocks.MockIRPCClient{}
+	mockStagingStorage := &mocks.MockIStagingStorage{}
+	mockMainStorage := &mocks.MockIMainStorage{}
+	mockOrchestratorStorage := &mocks.MockIOrchestratorStorage{}
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		OrchestratorStorage: mockOrchestratorStorage,
+		StagingStorage:      mockStagingStorage,
+	}
+
+	chainID := big.NewInt(1)
+	rangeA := []*big.Int{big.NewInt(101), big.NewInt(102)}
+
+	mockRPC.On("GetChainID").Return(chainID)
+	mockRPC.On("GetLatestBlockNumber", context.Background()).Return(big.NewInt(200), nil)
+	mockRPC.On("GetBlocksPerRequest").Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+	// First attempt on rangeA fails on RPC
+	mockRPC.On("GetFullBlocks", context.Background(), mock.Anything).Return([]rpc.GetFullBlockResult{
+		{BlockNumber: big.NewInt(101), Error: fmt.Errorf("rpc error")},
+		{BlockNumber: big.NewInt(102), Error: fmt.Errorf("rpc error")},
+	}).Times(3) // initial chunk + split left (101) + split right (102)
+	mockOrchestratorStorage.On("StoreBlockFailures", mock.Anything).Return(nil)
+
+	poller := NewBoundlessPoller(mockRPC, mockStorage)
+	poller.blocksPerPoll = 2
+	poller.lastPolledBlock = big.NewInt(100)
+
+	res := poller.Poll(context.Background(), rangeA)
+	assert.Nil(t, res)
+	assert.Equal(t, big.NewInt(100), poller.lastPolledBlock)
+	mockOrchestratorStorage.AssertNotCalled(t, "SetLastPolledBlockNumber", mock.Anything, mock.Anything)
+
+	// Next getNextBlockRange MUST return rangeA [101, 102] again instead of skipping to [103, 104].
+	nextRange, err := poller.getNextBlockRange(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, rangeA, nextRange)
 }

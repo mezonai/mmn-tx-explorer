@@ -227,14 +227,14 @@ func (c *Committer) advanceCommittedCursor(endBlock *big.Int) error {
 	if endBlock == nil {
 		return nil
 	}
-	endUint := endBlock.Uint64()
-	if endUint > c.lastCommittedBlock.Load() {
-		c.lastCommittedBlock.Store(endUint)
-	}
 	if c.storage.OrchestratorStorage != nil {
 		if err := c.storage.OrchestratorStorage.SetLastCommittedBlockNumber(c.rpc.GetChainID(), endBlock); err != nil {
 			return err
 		}
+	}
+	endUint := endBlock.Uint64()
+	if endUint > c.lastCommittedBlock.Load() {
+		c.lastCommittedBlock.Store(endUint)
 	}
 	metrics.LastCommittedBlock.Set(float64(endBlock.Int64()))
 	c.triggerCleanup()
@@ -346,8 +346,13 @@ func (c *Committer) getBlockNumbersToCommit(ctx context.Context) ([]*big.Int, er
 	if c.workMode == WorkModeBackfill && c.storage.OrchestratorStorage != nil {
 		pollerCursor, pErr := c.storage.OrchestratorStorage.GetLastPolledBlockNumber(chainID)
 		if pErr != nil {
-			log.Warn().Err(pErr).Msg("Error getting poller cursor in backfill mode")
-		} else if pollerCursor != nil && pollerCursor.Sign() > 0 && pollerCursor.Cmp(endBlock) < 0 {
+			return nil, fmt.Errorf("error getting poller cursor in backfill mode: %w", pErr)
+		}
+		if pollerCursor == nil || pollerCursor.Sign() <= 0 {
+			log.Debug().Msg("Poller cursor not initialized yet in backfill mode, waiting for poller")
+			return []*big.Int{}, nil
+		}
+		if pollerCursor.Cmp(endBlock) < 0 {
 			endBlock = pollerCursor
 			if endBlock.Cmp(startBlock) < 0 {
 				return []*big.Int{}, nil
@@ -454,6 +459,9 @@ func (c *Committer) fetchBlockData(ctx context.Context, blockNumbers []*big.Int)
 	} else {
 		poller := NewBoundlessPoller(c.rpc, c.storage)
 		blocksData, failedResults := poller.PollWithoutSaving(ctx, blockNumbers)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if len(failedResults) > 0 {
 			return nil, fmt.Errorf("poller error on %d blocks: %v", len(failedResults), failedResults[0].Error)
 		}
@@ -482,14 +490,14 @@ func (c *Committer) getSequentialBlockData(ctx context.Context, blockNumbers []*
 			return nil, err
 		}
 		if len(invalidBlocks) > 0 {
-			log.Warn().Msgf("Found %d invalid blocks in commit batch, continuing with %d valid blocks", len(invalidBlocks), len(validBlocks))
-			// continue with valid blocks only
-			blocksData = validBlocks
+			log.Warn().Msgf("Found %d invalid blocks in commit batch (valid=%d), aborting batch to avoid advancing cursor past invalid blocks", len(invalidBlocks), len(validBlocks))
+			return nil, fmt.Errorf("validation failed for %d blocks in commit batch", len(invalidBlocks))
 		}
+		blocksData = validBlocks
 	}
 
 	if len(blocksData) == 0 {
-		return []common.BlockData{}, nil
+		return nil, nil
 	}
 
 	// Sort blocks by block number and deduplicate; sparse gaps (empty slots) are expected.
@@ -532,6 +540,9 @@ func (c *Committer) getSequentialBlockDataToPublish(ctx context.Context) ([]comm
 	return c.getSequentialBlockData(ctx, blocksToPublish)
 }
 
+// TODO: If publisher.mode=parallel is ever enabled with sparse empty blocks, clamp publish
+// ranges to pollerCursor in backfill mode and advance SetLastPublishedBlockNumber across
+// confirmed all-empty ranges so parallel publishing does not stall. Production uses mode=default.
 func (c *Committer) publish(ctx context.Context) error {
 	blockData, err := c.getSequentialBlockDataToPublish(ctx)
 	if err != nil {
@@ -615,7 +626,10 @@ func (c *Committer) handleGap(ctx context.Context, expectedStartBlockNumber *big
 	}
 
 	log.Debug().Msgf("Polling %d blocks while handling gap: %v", len(missingBlockNumbers), missingBlockNumbers)
-	poller.Poll(ctx, missingBlockNumbers)
+	blockData, failedResults := poller.PollWithoutSaving(ctx, missingBlockNumbers)
+	if ctx.Err() == nil && (len(blockData) > 0 || len(failedResults) > 0) {
+		_ = poller.StageResults(blockData, failedResults)
+	}
 	return fmt.Errorf("first block number (%s) in commit batch does not match expected (%s)", actualFirstBlock.Number.String(), expectedStartBlockNumber.String())
 }
 
@@ -637,6 +651,9 @@ func (c *Committer) handleMissingStagingData(ctx context.Context, blocksToCommit
 	if len(blocksToCommit) > int(poller.blocksPerPoll) {
 		blocksToPoll = blocksToCommit[:int(poller.blocksPerPoll)]
 	}
-	poller.Poll(ctx, blocksToPoll)
+	blockData, failedResults := poller.PollWithoutSaving(ctx, blocksToPoll)
+	if ctx.Err() == nil && (len(blockData) > 0 || len(failedResults) > 0) {
+		_ = poller.StageResults(blockData, failedResults)
+	}
 	log.Debug().Msgf("Polled %d blocks due to committer detecting them as missing. Range: %s - %s", len(blocksToPoll), blocksToPoll[0].String(), blocksToPoll[len(blocksToPoll)-1].String())
 }

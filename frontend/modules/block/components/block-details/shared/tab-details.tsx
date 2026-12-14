@@ -2,7 +2,6 @@
 import React from 'react';
 import { Truncate } from '@re-dev/react-truncate';
 import { Clock4 } from 'lucide-react';
-import Link from 'next/link';
 import { Card, CardContent } from '@/components/ui/card';
 import { CopyButton } from '@/components/ui/copy-button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -87,17 +86,10 @@ export const TabDetails = ({ blockDetails }: TabDetailsProps) => {
       headerContent: 'Parent Hash',
       renderCell: (details) => (
         <div className="flex items-center gap-2">
-          {hasPrevBlock ? (
-            <Link href={`/blocks/${prevBlockNumber}`} className="text-brand-primary flex-grow md:flex-grow-0">
-              <Truncate className="text-xs md:hidden">{details.block.parent_hash}</Truncate>
-              <span className="hidden text-xs md:block">{details.block.parent_hash}</span>
-            </Link>
-          ) : (
-            <div className="flex-grow md:flex-grow-0">
-              <Truncate className="text-xs md:hidden">{details.block.parent_hash}</Truncate>
-              <span className="hidden text-xs md:block">{details.block.parent_hash}</span>
-            </div>
-          )}
+          <div className="flex-grow md:flex-grow-0">
+            <Truncate className="text-xs md:hidden">{details.block.parent_hash}</Truncate>
+            <span className="hidden text-xs md:block">{details.block.parent_hash}</span>
+          </div>
           <CopyButton textToCopy={details.block.parent_hash} className="text-muted-foreground size-fit flex-shrink-0" />
         </div>
       ),

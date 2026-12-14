@@ -217,22 +217,43 @@ func (p *Poller) Start(ctx context.Context) {
 	}
 }
 
+// Poll fetches a block range, stages non-empty results, and advances the poller cursor
+// only after fetch + staging succeed without cancellation or errors.
+// Note: advancing lastPolledBlock after completion ensures failed ranges are retried
+// rather than skipped when running with parallelPollers=1.
 func (p *Poller) Poll(ctx context.Context, blockNumbers []*big.Int) (lastPolledBlock *big.Int) {
 	if len(blockNumbers) == 0 {
 		return nil
 	}
 
 	blockData, failedResults := p.PollWithoutSaving(ctx, blockNumbers)
+	if ctx.Err() != nil {
+		log.Debug().Err(ctx.Err()).Msg("Context canceled during poll, skipping staging and cursor update")
+		return nil
+	}
+
+	var stageErr error
 	if len(blockData) > 0 || len(failedResults) > 0 {
-		p.StageResults(blockData, failedResults)
+		stageErr = p.StageResults(blockData, failedResults)
+	}
+
+	if len(failedResults) > 0 || stageErr != nil {
+		return nil
 	}
 
 	endBlock := new(big.Int).Set(blockNumbers[len(blockNumbers)-1])
-	if len(failedResults) == 0 && p.storage.OrchestratorStorage != nil {
+	if p.storage.OrchestratorStorage != nil {
 		if err := p.storage.OrchestratorStorage.SetLastPolledBlockNumber(p.rpc.GetChainID(), endBlock); err != nil {
 			log.Error().Err(err).Msg("Failed to persist last polled block cursor")
+			return nil
 		}
 	}
+
+	p.lastPolledBlockMutex.Lock()
+	if p.lastPolledBlock == nil || endBlock.Cmp(p.lastPolledBlock) > 0 {
+		p.lastPolledBlock = endBlock
+	}
+	p.lastPolledBlockMutex.Unlock()
 
 	return endBlock
 }
@@ -243,15 +264,12 @@ func (p *Poller) PollWithoutSaving(ctx context.Context, blockNumbers []*big.Int)
 		return nil, nil
 	}
 	endBlock := blockNumbers[len(blockNumbers)-1]
-	if endBlock != nil {
-		p.lastPolledBlockMutex.Lock()
-		p.lastPolledBlock = endBlock
-		p.lastPolledBlockMutex.Unlock()
-	}
 	log.Debug().Msgf("Polling %d blocks starting from %s to %s", len(blockNumbers), blockNumbers[0], endBlock)
 
-	endBlockNumberFloat, _ := endBlock.Float64()
-	metrics.PollerLastTriggeredBlock.Set(endBlockNumberFloat)
+	if endBlock != nil {
+		endBlockNumberFloat, _ := endBlock.Float64()
+		metrics.PollerLastTriggeredBlock.Set(endBlockNumberFloat)
+	}
 
 	recoveryWorker := worker.NewWorker(p.rpc)
 	results := recoveryWorker.Run(ctx, blockNumbers)
@@ -290,17 +308,18 @@ func (p *Poller) convertPollResultsToBlockData(results []rpc.GetFullBlockResult)
 	return blockData, failedResults
 }
 
-func (p *Poller) StageResults(blockData []common.BlockData, failedResults []rpc.GetFullBlockResult) {
+func (p *Poller) StageResults(blockData []common.BlockData, failedResults []rpc.GetFullBlockResult) error {
 	startTime := time.Now()
 	metrics.PolledBatchSize.Set(float64(len(blockData)))
+	var stageErr error
 	if len(blockData) > 0 {
 		if err := p.storage.StagingStorage.InsertStagingData(blockData); err != nil {
-			e := fmt.Errorf("error inserting block data: %v", err)
-			log.Error().Err(e)
+			stageErr = fmt.Errorf("error inserting block data: %w", err)
+			log.Error().Err(stageErr).Msg("Failed to insert staging data")
 			for i := range blockData {
 				failedResults = append(failedResults, rpc.GetFullBlockResult{
 					BlockNumber: blockData[i].Block.Number,
-					Error:       e,
+					Error:       stageErr,
 				})
 			}
 		}
@@ -311,6 +330,7 @@ func (p *Poller) StageResults(blockData []common.BlockData, failedResults []rpc.
 	if len(failedResults) > 0 {
 		p.handleBlockFailures(failedResults)
 	}
+	return stageErr
 }
 
 func (p *Poller) reachedPollLimit(blockNumber *big.Int) bool {
@@ -381,6 +401,9 @@ func (p *Poller) handleBlockFailures(results []rpc.GetFullBlockResult) {
 				FailureCount:  1,
 			})
 		}
+	}
+	if p.storage.OrchestratorStorage == nil {
+		return
 	}
 	err := p.storage.OrchestratorStorage.StoreBlockFailures(blockFailures)
 	if err != nil {

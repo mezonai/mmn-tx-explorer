@@ -1075,3 +1075,229 @@ func TestRunCommitCycle_BackfillMode_EmptyRangeWithinPollerCursorAdvancesCursor(
 	assert.Equal(t, uint64(103), committer.lastCommittedBlock.Load())
 	mockMainStorage.AssertNotCalled(t, "InsertBlockData", mock.Anything)
 }
+
+func TestRunCommitCycle_LiveMode_CanceledContextDoesNotAdvanceCursor(t *testing.T) {
+	mockRPC := mocks.NewMockIRPCClient(t)
+	mockMainStorage := mocks.NewMockIMainStorage(t)
+	mockStagingStorage := mocks.NewMockIStagingStorage(t)
+	mockOrchStorage := mocks.NewMockIOrchestratorStorage(t)
+
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		StagingStorage:      mockStagingStorage,
+		OrchestratorStorage: mockOrchStorage,
+	}
+
+	committer := NewCommitter(mockRPC, mockStorage)
+	committer.workMode = WorkModeLive
+	committer.blocksPerCommit = 3
+	chainID := big.NewInt(1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	mockRPC.EXPECT().GetChainID().Return(chainID)
+	mockMainStorage.EXPECT().GetMaxBlockNumber(chainID).Return(big.NewInt(100), nil)
+	mockOrchStorage.EXPECT().GetLastCommittedBlockNumber(chainID).Return(big.NewInt(100), nil)
+	mockRPC.EXPECT().GetLatestBlockNumber(ctx).Run(func(_ context.Context) {
+		cancel()
+	}).Return(big.NewInt(103), nil)
+	mockRPC.EXPECT().GetBlocksPerRequest().Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+
+	err := committer.runCommitCycle(ctx)
+
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, uint64(0), committer.lastCommittedBlock.Load())
+	mockOrchStorage.AssertNotCalled(t, "SetLastCommittedBlockNumber", mock.Anything, mock.Anything)
+}
+
+func TestGetBlockNumbersToCommit_BackfillWaitsWhenPollerCursorZeroOrErrors(t *testing.T) {
+	t.Run("poller cursor zero returns empty range", func(t *testing.T) {
+		mockRPC := mocks.NewMockIRPCClient(t)
+		mockMainStorage := mocks.NewMockIMainStorage(t)
+		mockStagingStorage := mocks.NewMockIStagingStorage(t)
+		mockOrchStorage := mocks.NewMockIOrchestratorStorage(t)
+
+		mockStorage := storage.IStorage{
+			MainStorage:         mockMainStorage,
+			StagingStorage:      mockStagingStorage,
+			OrchestratorStorage: mockOrchStorage,
+		}
+
+		committer := NewCommitter(mockRPC, mockStorage)
+		committer.workMode = WorkModeBackfill
+		committer.blocksPerCommit = 10
+		chainID := big.NewInt(1)
+
+		mockRPC.EXPECT().GetChainID().Return(chainID)
+		mockMainStorage.EXPECT().GetMaxBlockNumber(chainID).Return(big.NewInt(100), nil)
+		mockOrchStorage.EXPECT().GetLastCommittedBlockNumber(chainID).Return(big.NewInt(100), nil)
+		mockOrchStorage.EXPECT().GetLastPolledBlockNumber(chainID).Return(big.NewInt(0), nil)
+
+		blocks, err := committer.getBlockNumbersToCommit(context.Background())
+
+		assert.NoError(t, err)
+		assert.Empty(t, blocks)
+	})
+
+	t.Run("poller cursor read error returns error", func(t *testing.T) {
+		mockRPC := mocks.NewMockIRPCClient(t)
+		mockMainStorage := mocks.NewMockIMainStorage(t)
+		mockStagingStorage := mocks.NewMockIStagingStorage(t)
+		mockOrchStorage := mocks.NewMockIOrchestratorStorage(t)
+
+		mockStorage := storage.IStorage{
+			MainStorage:         mockMainStorage,
+			StagingStorage:      mockStagingStorage,
+			OrchestratorStorage: mockOrchStorage,
+		}
+
+		committer := NewCommitter(mockRPC, mockStorage)
+		committer.workMode = WorkModeBackfill
+		committer.blocksPerCommit = 10
+		chainID := big.NewInt(1)
+
+		mockRPC.EXPECT().GetChainID().Return(chainID)
+		mockMainStorage.EXPECT().GetMaxBlockNumber(chainID).Return(big.NewInt(100), nil)
+		mockOrchStorage.EXPECT().GetLastCommittedBlockNumber(chainID).Return(big.NewInt(100), nil)
+		mockOrchStorage.EXPECT().GetLastPolledBlockNumber(chainID).Return(nil, fmt.Errorf("cursor read error"))
+
+		blocks, err := committer.getBlockNumbersToCommit(context.Background())
+
+		assert.Error(t, err)
+		assert.Nil(t, blocks)
+	})
+}
+
+func TestRunCommitCycle_LiveMode_CursorDBWriteFailureDoesNotStallNextCycle(t *testing.T) {
+	mockRPC := mocks.NewMockIRPCClient(t)
+	mockMainStorage := mocks.NewMockIMainStorage(t)
+	mockStagingStorage := mocks.NewMockIStagingStorage(t)
+	mockOrchStorage := mocks.NewMockIOrchestratorStorage(t)
+
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		StagingStorage:      mockStagingStorage,
+		OrchestratorStorage: mockOrchStorage,
+	}
+
+	committer := NewCommitter(mockRPC, mockStorage)
+	committer.workMode = WorkModeLive
+	committer.blocksPerCommit = 3
+	committer.lastCommittedBlock.Store(100)
+	chainID := big.NewInt(1)
+	expectedRange := []*big.Int{big.NewInt(101), big.NewInt(102), big.NewInt(103)}
+
+	// Cycle 1: all-empty range, DB cursor write fails -> RAM lastCommittedBlock MUST stay 100.
+	mockRPC.EXPECT().GetChainID().Return(chainID)
+	mockMainStorage.EXPECT().GetMaxBlockNumber(chainID).Return(big.NewInt(100), nil).Twice()
+	mockOrchStorage.EXPECT().GetLastCommittedBlockNumber(chainID).Return(big.NewInt(100), nil).Twice()
+	mockRPC.EXPECT().GetLatestBlockNumber(context.Background()).Return(big.NewInt(103), nil).Twice()
+	mockRPC.EXPECT().GetBlocksPerRequest().Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+	mockRPC.EXPECT().GetFullBlocks(context.Background(), expectedRange).Return([]rpc.GetFullBlockResult{}).Twice()
+	mockOrchStorage.EXPECT().SetLastCommittedBlockNumber(chainID, big.NewInt(103)).Return(fmt.Errorf("transient db error")).Once()
+	mockOrchStorage.EXPECT().SetLastCommittedBlockNumber(chainID, big.NewInt(103)).Return(nil).Once()
+
+	err1 := committer.runCommitCycle(context.Background())
+	assert.Error(t, err1)
+	assert.Equal(t, uint64(100), committer.lastCommittedBlock.Load())
+
+	// Cycle 2: retries same range and succeeds without stalling.
+	err2 := committer.runCommitCycle(context.Background())
+	assert.NoError(t, err2)
+	assert.Equal(t, uint64(103), committer.lastCommittedBlock.Load())
+}
+
+func TestRunCommitCycle_ValidatorRejectsBatch_DoesNotAdvanceCursor(t *testing.T) {
+	defer func() { config.Cfg = config.Config{} }()
+	config.Cfg.Validation.Mode = "strict"
+
+	runCase := func(t *testing.T, batch []rpc.GetFullBlockResult) {
+		mockRPC := mocks.NewMockIRPCClient(t)
+		mockMainStorage := mocks.NewMockIMainStorage(t)
+		mockStagingStorage := mocks.NewMockIStagingStorage(t)
+		mockOrchStorage := mocks.NewMockIOrchestratorStorage(t)
+
+		mockStorage := storage.IStorage{
+			MainStorage:         mockMainStorage,
+			StagingStorage:      mockStagingStorage,
+			OrchestratorStorage: mockOrchStorage,
+		}
+
+		validator := NewValidator(mockRPC, mockStorage)
+		committer := NewCommitter(mockRPC, mockStorage, WithValidator(validator))
+		committer.workMode = WorkModeLive
+		committer.blocksPerCommit = 2
+		chainID := big.NewInt(1)
+		expectedRange := []*big.Int{big.NewInt(101), big.NewInt(102)}
+
+		mockRPC.EXPECT().GetChainID().Return(chainID)
+		mockMainStorage.EXPECT().GetMaxBlockNumber(chainID).Return(big.NewInt(100), nil)
+		mockOrchStorage.EXPECT().GetLastCommittedBlockNumber(chainID).Return(big.NewInt(100), nil)
+		mockRPC.EXPECT().GetLatestBlockNumber(context.Background()).Return(big.NewInt(102), nil)
+		mockRPC.EXPECT().GetBlocksPerRequest().Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+		mockRPC.EXPECT().GetFullBlocks(context.Background(), expectedRange).Return(batch)
+
+		err := committer.runCommitCycle(context.Background())
+		assert.Error(t, err)
+		mockMainStorage.AssertNotCalled(t, "InsertBlockData", mock.Anything)
+		mockOrchStorage.AssertNotCalled(t, "SetLastCommittedBlockNumber", mock.Anything, mock.Anything)
+	}
+
+	chainID := big.NewInt(1)
+	invalidBlock := rpc.GetFullBlockResult{
+		BlockNumber: big.NewInt(101),
+		Data: common.BlockData{
+			Block:        common.Block{ChainID: chainID, Number: big.NewInt(101), TransactionCount: 2},
+			Transactions: []common.Transaction{}, // mismatch: 2 != 0
+		},
+	}
+	validBlock := rpc.GetFullBlockResult{
+		BlockNumber: big.NewInt(102),
+		Data: common.BlockData{
+			Block:        common.Block{ChainID: chainID, Number: big.NewInt(102), TransactionCount: 1},
+			Transactions: []common.Transaction{{Hash: "0x1"}},
+		},
+	}
+
+	t.Run("all invalid blocks", func(t *testing.T) {
+		runCase(t, []rpc.GetFullBlockResult{invalidBlock})
+	})
+
+	t.Run("mixed valid and invalid blocks", func(t *testing.T) {
+		runCase(t, []rpc.GetFullBlockResult{invalidBlock, validBlock})
+	})
+}
+
+func TestHandleMissingStagingData_DoesNotTouchPollerCursor(t *testing.T) {
+	mockRPC := mocks.NewMockIRPCClient(t)
+	mockMainStorage := mocks.NewMockIMainStorage(t)
+	mockStagingStorage := mocks.NewMockIStagingStorage(t)
+	mockOrchStorage := mocks.NewMockIOrchestratorStorage(t)
+
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		StagingStorage:      mockStagingStorage,
+		OrchestratorStorage: mockOrchStorage,
+	}
+
+	committer := NewCommitter(mockRPC, mockStorage)
+	chainID := big.NewInt(1)
+	missingRange := []*big.Int{big.NewInt(51), big.NewInt(52)}
+
+	mockRPC.EXPECT().GetChainID().Return(chainID)
+	mockStagingStorage.EXPECT().GetLastStagedBlockNumber(chainID, big.NewInt(52), big.NewInt(0)).Return(big.NewInt(200), nil)
+	mockRPC.EXPECT().GetBlocksPerRequest().Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+	mockRPC.EXPECT().GetFullBlocks(context.Background(), missingRange).Return([]rpc.GetFullBlockResult{
+		{
+			BlockNumber: big.NewInt(51),
+			Data: common.BlockData{
+				Block: common.Block{ChainID: chainID, Number: big.NewInt(51)},
+			},
+		},
+	})
+	mockStagingStorage.EXPECT().InsertStagingData(mock.Anything).Return(nil)
+
+	committer.handleMissingStagingData(context.Background(), missingRange)
+
+	mockOrchStorage.AssertNotCalled(t, "SetLastPolledBlockNumber", mock.Anything, mock.Anything)
+}

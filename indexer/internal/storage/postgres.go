@@ -484,7 +484,8 @@ func (p *PostgresConnector) setCursorBlockNumber(cursorType string, chainID, blo
 	query := `INSERT INTO cursors (chain_id, cursor_type, cursor_value)
 			VALUES ($1, $2, $3)
 			ON CONFLICT (chain_id, cursor_type)
-			DO UPDATE SET cursor_value = EXCLUDED.cursor_value, updated_at = NOW()`
+			DO UPDATE SET cursor_value = EXCLUDED.cursor_value, updated_at = NOW()
+			WHERE cursors.cursor_value::NUMERIC < EXCLUDED.cursor_value::NUMERIC`
 
 	_, err := p.db.Exec(query, bigIntToString(chainID), cursorType, bigIntToString(blockNumber))
 	return err
@@ -2401,21 +2402,24 @@ func (p *PostgresConnector) GetAdjacentBlockNumbers(ctx context.Context, chainID
 	return prevBlock, nextBlock, nil
 }
 
-func (p *PostgresConnector) calculateAverageBlockTime(numberOfBlocks int64) (float64, error) {
+func (p *PostgresConnector) calculateAverageBlockTime(chainID string, numberOfBlocks int64) (float64, error) {
 	if numberOfBlocks <= 0 {
 		return 0, nil
 	}
+	if chainID == "" {
+		chainID = "1337"
+	}
 
-	// Query up to numberOfBlocks+1 most recent non-empty blocks so sparse slot gaps
+	// Query up to numberOfBlocks+1 most recent non-empty blocks for the chain so sparse slot gaps
 	// (empty blocks not persisted) do not cause exact block_number lookups to fail.
 	query := `
 		SELECT block_number, block_timestamp
 		FROM blocks
-		WHERE transaction_count > 0
+		WHERE chain_id = $1 AND transaction_count > 0
 		ORDER BY block_number DESC
-		LIMIT $1`
+		LIMIT $2`
 
-	rows, err := p.db.Query(query, numberOfBlocks+1)
+	rows, err := p.db.Query(query, chainID, numberOfBlocks+1)
 	if err != nil {
 		return 0, err
 	}
@@ -2463,7 +2467,7 @@ func (p *PostgresConnector) calculateAverageBlockTime(numberOfBlocks int64) (flo
 	}
 
 	slotDiff := latestNumber - olderNumber
-	avg := float64(latestTime.Unix()-olderTime.Unix()) / float64(slotDiff)
+	avg := latestTime.Sub(olderTime).Seconds() / float64(slotDiff)
 	if avg <= 0 {
 		return 0, nil
 	}
@@ -2500,7 +2504,7 @@ func (p *PostgresConnector) RecalculateStats(ctx context.Context) error {
 		return fmt.Errorf("failed to count wallets: %w", err)
 	}
 
-	avgBlockTime, err := p.calculateAverageBlockTime(100)
+	avgBlockTime, err := p.calculateAverageBlockTime(config.Cfg.RPC.ChainID, 100)
 	if err != nil {
 		return fmt.Errorf("failed to calculate average block time: %w", err)
 	}
