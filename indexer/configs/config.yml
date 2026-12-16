@@ -95,10 +95,10 @@ failureRecoverer:
   # Number of failed blocks to process in each recovery cycle
   blocksPerRun: 50
 
-# Reorganization handler configuration - Detects and handles blockchain reorganizations
+# Reorganization handler configuration - Disabled for MMN (BFT finality + sparse non-empty blocks)
 reorgHandler:
   # Whether reorg detection is enabled
-  enabled: true
+  enabled: false
   # Interval in milliseconds between reorg scans
   interval: 10000
   # Number of blocks to scan for reorgs in each cycle

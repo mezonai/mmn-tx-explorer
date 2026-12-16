@@ -1,13 +1,18 @@
 package orchestrator
 
 import (
+	"context"
+	"fmt"
 	"math/big"
 	"testing"
 
 	config "github.com/mezonai/mmn-tx-explorer/indexer/configs"
+	"github.com/mezonai/mmn-tx-explorer/indexer/internal/common"
+	"github.com/mezonai/mmn-tx-explorer/indexer/internal/rpc"
 	"github.com/mezonai/mmn-tx-explorer/indexer/internal/storage"
 	"github.com/mezonai/mmn-tx-explorer/indexer/test/mocks"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 )
 
 // setupTestConfig initializes the global config for testing
@@ -86,6 +91,7 @@ func TestNewPoller_StagingBlockHigherThanConfiguredStart(t *testing.T) {
 	// Main storage returns a lower block than staging block
 	mainStorageBlock := big.NewInt(800)
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(mainStorageBlock, nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -134,6 +140,7 @@ func TestNewPoller_MainStorageBlockHigherThanConfiguredStart(t *testing.T) {
 	// Main storage returns a block higher than configured start block
 	mainStorageBlock := big.NewInt(1500)
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(mainStorageBlock, nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -182,6 +189,7 @@ func TestNewPoller_MainStorageBlockHigherThanStagingBlock(t *testing.T) {
 	// Main storage returns a block higher than staging block
 	mainStorageBlock := big.NewInt(1500)
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(mainStorageBlock, nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -231,6 +239,7 @@ func TestNewPoller_ConfiguredStartBlockHighest(t *testing.T) {
 	// Main storage returns a block lower than configured start block
 	mainStorageBlock := big.NewInt(900)
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(mainStorageBlock, nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -280,6 +289,7 @@ func TestNewPoller_StagingStorageError(t *testing.T) {
 	// Main storage returns a block higher than configured start block
 	mainStorageBlock := big.NewInt(1500)
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(mainStorageBlock, nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -328,6 +338,7 @@ func TestNewPoller_MainStorageError(t *testing.T) {
 
 	// Main storage returns an error
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(nil, assert.AnError)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -377,6 +388,7 @@ func TestNewPoller_StagingBlockZero(t *testing.T) {
 	// Main storage returns a block higher than configured start block
 	mainStorageBlock := big.NewInt(1500)
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(mainStorageBlock, nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -425,6 +437,7 @@ func TestNewPoller_StagingBlockNegative(t *testing.T) {
 	// Main storage returns a block higher than configured start block
 	mainStorageBlock := big.NewInt(1500)
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(mainStorageBlock, nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -471,6 +484,7 @@ func TestNewPoller_DefaultConfigValues(t *testing.T) {
 
 	// Main storage returns a block lower than configured start block
 	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(big.NewInt(-1), nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(0), nil)
 
 	// Save original config and restore after test
 	originalConfig := config.Cfg.Poller
@@ -610,4 +624,174 @@ func TestNewBoundlessPoller_WithOptions(t *testing.T) {
 	assert.Equal(t, workModeChan, poller.workModeChan)
 
 	mockRPC.AssertExpectations(t)
+}
+
+func TestNewPoller_UsesPollerCursorHigherThanMainAndStaging(t *testing.T) {
+	setupTestConfig()
+	mockRPC := &mocks.MockIRPCClient{}
+	mockStagingStorage := &mocks.MockIStagingStorage{}
+	mockMainStorage := &mocks.MockIMainStorage{}
+	mockOrchestratorStorage := &mocks.MockIOrchestratorStorage{}
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		OrchestratorStorage: mockOrchestratorStorage,
+		StagingStorage:      mockStagingStorage,
+	}
+
+	mockRPC.On("GetChainID").Return(big.NewInt(1))
+	mockStagingStorage.On("GetLastStagedBlockNumber", big.NewInt(1), big.NewInt(1000), big.NewInt(2000)).Return(big.NewInt(1200), nil)
+	mockMainStorage.On("GetMaxBlockNumber", big.NewInt(1)).Return(big.NewInt(1100), nil)
+	mockOrchestratorStorage.On("GetLastPolledBlockNumber", big.NewInt(1)).Return(big.NewInt(1800), nil)
+
+	originalConfig := config.Cfg.Poller
+	defer func() { config.Cfg.Poller = originalConfig }()
+	config.Cfg.Poller = config.PollerConfig{
+		FromBlock:      1000,
+		ForceFromBlock: false,
+		UntilBlock:     2000,
+	}
+
+	poller := NewPoller(mockRPC, mockStorage)
+
+	assert.Equal(t, big.NewInt(1800), poller.lastPolledBlock)
+	mockOrchestratorStorage.AssertExpectations(t)
+}
+
+func TestPoll_EmptyRangePersistsPollerCursorAndDoesNotTriggerPollLimit(t *testing.T) {
+	setupTestConfig()
+	mockRPC := &mocks.MockIRPCClient{}
+	mockStagingStorage := &mocks.MockIStagingStorage{}
+	mockMainStorage := &mocks.MockIMainStorage{}
+	mockOrchestratorStorage := &mocks.MockIOrchestratorStorage{}
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		OrchestratorStorage: mockOrchestratorStorage,
+		StagingStorage:      mockStagingStorage,
+	}
+
+	chainID := big.NewInt(1)
+	blockNumbers := []*big.Int{big.NewInt(101), big.NewInt(102), big.NewInt(103)}
+
+	mockRPC.On("GetChainID").Return(chainID)
+	mockRPC.On("GetBlocksPerRequest").Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+	// All slots empty -> RPC returns empty slice with no error
+	mockRPC.On("GetFullBlocks", context.Background(), blockNumbers).Return([]rpc.GetFullBlockResult{})
+	mockOrchestratorStorage.On("SetLastPolledBlockNumber", chainID, big.NewInt(103)).Return(nil)
+
+	poller := NewBoundlessPoller(mockRPC, mockStorage)
+	poller.pollUntilBlock = big.NewInt(0)
+
+	lastPolled := poller.Poll(context.Background(), blockNumbers)
+
+	assert.Equal(t, big.NewInt(103), lastPolled)
+	assert.False(t, poller.reachedPollLimit(lastPolled))
+	assert.False(t, poller.reachedPollLimit(nil))
+	mockOrchestratorStorage.AssertExpectations(t)
+}
+
+func TestPoll_StagingErrorDoesNotAdvanceCursorOrLastPolledBlock(t *testing.T) {
+	setupTestConfig()
+	mockRPC := &mocks.MockIRPCClient{}
+	mockStagingStorage := &mocks.MockIStagingStorage{}
+	mockMainStorage := &mocks.MockIMainStorage{}
+	mockOrchestratorStorage := &mocks.MockIOrchestratorStorage{}
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		OrchestratorStorage: mockOrchestratorStorage,
+		StagingStorage:      mockStagingStorage,
+	}
+
+	chainID := big.NewInt(1)
+	blockNumbers := []*big.Int{big.NewInt(101), big.NewInt(102)}
+
+	mockRPC.On("GetChainID").Return(chainID)
+	mockRPC.On("GetBlocksPerRequest").Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+	mockRPC.On("GetFullBlocks", context.Background(), blockNumbers).Return([]rpc.GetFullBlockResult{
+		{
+			BlockNumber: big.NewInt(102),
+			Data: common.BlockData{
+				Block: common.Block{ChainID: chainID, Number: big.NewInt(102)},
+			},
+		},
+	})
+	mockStagingStorage.On("InsertStagingData", mock.Anything).Return(fmt.Errorf("staging db unavailable"))
+	mockOrchestratorStorage.On("StoreBlockFailures", mock.Anything).Return(nil)
+
+	poller := NewBoundlessPoller(mockRPC, mockStorage)
+	poller.lastPolledBlock = big.NewInt(100)
+
+	lastPolled := poller.Poll(context.Background(), blockNumbers)
+
+	assert.Nil(t, lastPolled)
+	assert.Equal(t, big.NewInt(100), poller.lastPolledBlock)
+	mockOrchestratorStorage.AssertNotCalled(t, "SetLastPolledBlockNumber", mock.Anything, mock.Anything)
+}
+
+func TestPoll_CanceledContextDoesNotAdvanceCursorOrLastPolledBlock(t *testing.T) {
+	setupTestConfig()
+	mockRPC := &mocks.MockIRPCClient{}
+	mockStagingStorage := &mocks.MockIStagingStorage{}
+	mockMainStorage := &mocks.MockIMainStorage{}
+	mockOrchestratorStorage := &mocks.MockIOrchestratorStorage{}
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		OrchestratorStorage: mockOrchestratorStorage,
+		StagingStorage:      mockStagingStorage,
+	}
+
+	blockNumbers := []*big.Int{big.NewInt(101), big.NewInt(102)}
+	mockRPC.On("GetBlocksPerRequest").Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	poller := NewBoundlessPoller(mockRPC, mockStorage)
+	poller.lastPolledBlock = big.NewInt(100)
+
+	lastPolled := poller.Poll(ctx, blockNumbers)
+
+	assert.Nil(t, lastPolled)
+	assert.Equal(t, big.NewInt(100), poller.lastPolledBlock)
+	mockOrchestratorStorage.AssertNotCalled(t, "SetLastPolledBlockNumber", mock.Anything, mock.Anything)
+	mockStagingStorage.AssertNotCalled(t, "InsertStagingData", mock.Anything)
+}
+
+func TestPoll_RPCErrorDoesNotAdvanceLastPolledBlock_NextRangeRetriesFailedRange(t *testing.T) {
+	setupTestConfig()
+	mockRPC := &mocks.MockIRPCClient{}
+	mockStagingStorage := &mocks.MockIStagingStorage{}
+	mockMainStorage := &mocks.MockIMainStorage{}
+	mockOrchestratorStorage := &mocks.MockIOrchestratorStorage{}
+	mockStorage := storage.IStorage{
+		MainStorage:         mockMainStorage,
+		OrchestratorStorage: mockOrchestratorStorage,
+		StagingStorage:      mockStagingStorage,
+	}
+
+	chainID := big.NewInt(1)
+	rangeA := []*big.Int{big.NewInt(101), big.NewInt(102)}
+
+	mockRPC.On("GetChainID").Return(chainID)
+	mockRPC.On("GetLatestBlockNumber", context.Background()).Return(big.NewInt(200), nil)
+	mockRPC.On("GetBlocksPerRequest").Return(rpc.BlocksPerRequestConfig{Blocks: 10, ConcurrentRequests: 1})
+	// First attempt on rangeA fails on RPC
+	mockRPC.On("GetFullBlocks", context.Background(), mock.Anything).Return([]rpc.GetFullBlockResult{
+		{BlockNumber: big.NewInt(101), Error: fmt.Errorf("rpc error")},
+		{BlockNumber: big.NewInt(102), Error: fmt.Errorf("rpc error")},
+	}).Times(3) // initial chunk + split left (101) + split right (102)
+	mockOrchestratorStorage.On("StoreBlockFailures", mock.Anything).Return(nil)
+
+	poller := NewBoundlessPoller(mockRPC, mockStorage)
+	poller.blocksPerPoll = 2
+	poller.lastPolledBlock = big.NewInt(100)
+
+	res := poller.Poll(context.Background(), rangeA)
+	assert.Nil(t, res)
+	assert.Equal(t, big.NewInt(100), poller.lastPolledBlock)
+	mockOrchestratorStorage.AssertNotCalled(t, "SetLastPolledBlockNumber", mock.Anything, mock.Anything)
+
+	// Next getNextBlockRange MUST return rangeA [101, 102] again instead of skipping to [103, 104].
+	nextRange, err := poller.getNextBlockRange(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, rangeA, nextRange)
 }

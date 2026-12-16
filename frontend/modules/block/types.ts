@@ -40,4 +40,6 @@ export interface IBlockDetailsResponse {
 export interface IBlockDetails {
   block: IBlock;
   transactions: ITransaction[];
+  prev_block_number?: number | null;
+  next_block_number?: number | null;
 }

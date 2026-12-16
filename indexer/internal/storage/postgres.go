@@ -15,9 +15,9 @@ import (
 	"github.com/lib/pq"
 	config "github.com/mezonai/mmn-tx-explorer/indexer/configs"
 	"github.com/mezonai/mmn-tx-explorer/indexer/internal/common"
+	"github.com/mezonai/mmn-tx-explorer/indexer/internal/integration/dong"
 	"github.com/mezonai/mmn-tx-explorer/indexer/internal/rpc"
 	"github.com/mezonai/mmn-tx-explorer/indexer/internal/services"
-	"github.com/mezonai/mmn-tx-explorer/indexer/internal/integration/dong"
 	pb "github.com/mezonai/mmn-tx-explorer/indexer/proto"
 	"github.com/rs/zerolog/log"
 )
@@ -458,6 +458,53 @@ func (p *PostgresConnector) SetLastReorgCheckedBlockNumber(chainID, blockNumber 
 
 	_, err := p.db.Exec(query, bigIntToString(chainID), bigIntToString(blockNumber))
 	return err
+}
+
+func (p *PostgresConnector) getCursorBlockNumber(cursorType string, chainID *big.Int) (*big.Int, error) {
+	query := `SELECT cursor_value FROM cursors WHERE cursor_type = $1 AND chain_id = $2`
+
+	var blockNumberString string
+	err := p.db.QueryRow(query, cursorType, bigIntToString(chainID)).Scan(&blockNumberString)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return big.NewInt(0), nil
+		}
+		return nil, err
+	}
+
+	blockNumber, ok := new(big.Int).SetString(blockNumberString, 10)
+	if !ok {
+		return nil, fmt.Errorf("failed to parse %s cursor block number: %s", cursorType, blockNumberString)
+	}
+
+	return blockNumber, nil
+}
+
+func (p *PostgresConnector) setCursorBlockNumber(cursorType string, chainID, blockNumber *big.Int) error {
+	query := `INSERT INTO cursors (chain_id, cursor_type, cursor_value)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (chain_id, cursor_type)
+			DO UPDATE SET cursor_value = EXCLUDED.cursor_value, updated_at = NOW()
+			WHERE cursors.cursor_value::NUMERIC < EXCLUDED.cursor_value::NUMERIC`
+
+	_, err := p.db.Exec(query, bigIntToString(chainID), cursorType, bigIntToString(blockNumber))
+	return err
+}
+
+func (p *PostgresConnector) GetLastCommittedBlockNumber(chainID *big.Int) (*big.Int, error) {
+	return p.getCursorBlockNumber("committer", chainID)
+}
+
+func (p *PostgresConnector) SetLastCommittedBlockNumber(chainID, blockNumber *big.Int) error {
+	return p.setCursorBlockNumber("committer", chainID, blockNumber)
+}
+
+func (p *PostgresConnector) GetLastPolledBlockNumber(chainID *big.Int) (*big.Int, error) {
+	return p.getCursorBlockNumber("poller", chainID)
+}
+
+func (p *PostgresConnector) SetLastPolledBlockNumber(chainID, blockNumber *big.Int) error {
+	return p.setCursorBlockNumber("poller", chainID, blockNumber)
 }
 
 // Staging Storage Implementation
@@ -2315,53 +2362,115 @@ func (p *PostgresConnector) GetTransactionsByToAddressWithTimestamp(ctx context.
 	return transactions, rows.Err()
 }
 
-func (p *PostgresConnector) calculateAverageBlockTime(numberOfBlocks int64) (float64, error) {
-	latestQf := &QueryFilter{
-		SortBy:              "block_number",
-		SortOrder:           "desc",
-		Limit:               1,
-		ForceConsistentData: true,
+func (p *PostgresConnector) GetAdjacentBlockNumbers(ctx context.Context, chainID, blockNumber *big.Int) (prevBlock, nextBlock *big.Int, err error) {
+	const prevQuery = `
+		SELECT block_number
+		FROM blocks
+		WHERE chain_id = $1 AND block_number < $2 AND transaction_count > 0
+		ORDER BY block_number DESC
+		LIMIT 1`
+	const nextQuery = `
+		SELECT block_number
+		FROM blocks
+		WHERE chain_id = $1 AND block_number > $2 AND transaction_count > 0
+		ORDER BY block_number ASC
+		LIMIT 1`
+
+	chainIDStr := bigIntToString(chainID)
+	blockNumStr := bigIntToString(blockNumber)
+
+	var prevStr sql.NullString
+	if err := p.db.QueryRowContext(ctx, prevQuery, chainIDStr, blockNumStr).Scan(&prevStr); err != nil && err != sql.ErrNoRows {
+		return nil, nil, fmt.Errorf("failed to query previous block number: %w", err)
 	}
-	latestBlocks, err := p.GetBlocks(latestQf)
+	if prevStr.Valid {
+		if parsed, ok := new(big.Int).SetString(prevStr.String, 10); ok {
+			prevBlock = parsed
+		}
+	}
+
+	var nextStr sql.NullString
+	if err := p.db.QueryRowContext(ctx, nextQuery, chainIDStr, blockNumStr).Scan(&nextStr); err != nil && err != sql.ErrNoRows {
+		return nil, nil, fmt.Errorf("failed to query next block number: %w", err)
+	}
+	if nextStr.Valid {
+		if parsed, ok := new(big.Int).SetString(nextStr.String, 10); ok {
+			nextBlock = parsed
+		}
+	}
+
+	return prevBlock, nextBlock, nil
+}
+
+func (p *PostgresConnector) calculateAverageBlockTime(chainID string, numberOfBlocks int64) (float64, error) {
+	if numberOfBlocks <= 0 {
+		return 0, nil
+	}
+	if chainID == "" {
+		chainID = "1337"
+	}
+
+	// Query up to numberOfBlocks+1 most recent non-empty blocks for the chain so sparse slot gaps
+	// (empty blocks not persisted) do not cause exact block_number lookups to fail.
+	query := `
+		SELECT block_number, block_timestamp
+		FROM blocks
+		WHERE chain_id = $1 AND transaction_count > 0
+		ORDER BY block_number DESC
+		LIMIT $2`
+
+	rows, err := p.db.Query(query, chainID, numberOfBlocks+1)
 	if err != nil {
 		return 0, err
 	}
-	if len(latestBlocks.Data) == 0 {
-		return 0, nil
-	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			log.Error().Err(closeErr).Msg("Failed to close rows in calculateAverageBlockTime")
+		}
+	}()
 
-	latest := latestBlocks.Data[0]
-	latestTimestamp := latest.Timestamp.Unix()
-	latestBlockNumber := latest.Number.Uint64()
-	k := uint64(numberOfBlocks)
-	if latestBlockNumber == 0 {
-		k = 0
-	} else if latestBlockNumber < uint64(numberOfBlocks) {
-		k = latestBlockNumber
-	}
-	if k <= 0 {
-		return 0, nil
-	}
-	targetNum := int64(latestBlockNumber) - int64(k)
-	targetQf := &QueryFilter{
-		BlockNumbers:        []*big.Int{big.NewInt(targetNum)},
-		ForceConsistentData: true,
-	}
+	var (
+		hasFirst     bool
+		latestNumber uint64
+		latestTime   time.Time
+		olderNumber  uint64
+		olderTime    time.Time
+		count        int
+	)
 
-	targetBlocks, err := p.GetBlocks(targetQf)
-	if err != nil {
+	for rows.Next() {
+		var numStr string
+		var ts time.Time
+		if err := rows.Scan(&numStr, &ts); err != nil {
+			return 0, err
+		}
+		numBig, ok := new(big.Int).SetString(numStr, 10)
+		if !ok {
+			continue
+		}
+		num := numBig.Uint64()
+		if !hasFirst {
+			latestNumber = num
+			latestTime = ts
+			hasFirst = true
+		}
+		olderNumber = num
+		olderTime = ts
+		count++
+	}
+	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	if len(targetBlocks.Data) == 0 {
+
+	if count < 2 || latestNumber <= olderNumber {
 		return 0, nil
 	}
-	timestampMinusK := targetBlocks.Data[0].Timestamp.Unix()
-	avg := float64(latestTimestamp-timestampMinusK) / float64(k)
 
+	slotDiff := latestNumber - olderNumber
+	avg := latestTime.Sub(olderTime).Seconds() / float64(slotDiff)
 	if avg <= 0 {
 		return 0, nil
 	}
-
 	return avg, nil
 }
 
@@ -2395,7 +2504,7 @@ func (p *PostgresConnector) RecalculateStats(ctx context.Context) error {
 		return fmt.Errorf("failed to count wallets: %w", err)
 	}
 
-	avgBlockTime, err := p.calculateAverageBlockTime(100)
+	avgBlockTime, err := p.calculateAverageBlockTime(config.Cfg.RPC.ChainID, 100)
 	if err != nil {
 		return fmt.Errorf("failed to calculate average block time: %w", err)
 	}
@@ -3116,4 +3225,3 @@ func (p *PostgresConnector) failOfferStatus(
 
 	return nil
 }
-

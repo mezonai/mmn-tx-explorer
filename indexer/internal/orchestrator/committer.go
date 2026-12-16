@@ -90,7 +90,7 @@ func (c *Committer) Start(ctx context.Context) {
 	log.Debug().Msgf("Committer running")
 	chainID := c.rpc.GetChainID()
 
-	latestCommittedBlockNumber, err := c.storage.MainStorage.GetMaxBlockNumber(chainID)
+	latestCommittedBlockNumber, err := c.getEffectiveLastCommittedBlock(chainID)
 	if err != nil {
 		// It's okay to fail silently here; this value is only used for staging cleanup and
 		// the worker loop will eventually correct the state and delete as needed.
@@ -165,20 +165,80 @@ func (c *Committer) runCommitLoop(ctx context.Context, interval time.Duration) {
 				log.Debug().Msg("Committer work mode not set, skipping commit")
 				continue
 			}
-			blockDataToCommit, err := c.getSequentialBlockDataToCommit(ctx)
-			if err != nil {
-				log.Error().Err(err).Msg("Error getting block data to commit")
-				continue
-			}
-			if len(blockDataToCommit) == 0 {
-				log.Debug().Msg("No block data to commit")
-				continue
-			}
-			if err := c.commit(blockDataToCommit); err != nil {
-				log.Error().Err(err).Msg("Error committing blocks")
+			if err := c.runCommitCycle(ctx); err != nil {
+				log.Error().Err(err).Msg("Error in commit cycle")
 			}
 		}
 	}
+}
+
+func (c *Committer) runCommitCycle(ctx context.Context) error {
+	blocksToCommit, err := c.getBlockNumbersToCommit(ctx)
+	if err != nil {
+		return fmt.Errorf("error determining blocks to commit: %w", err)
+	}
+	if len(blocksToCommit) == 0 {
+		return nil
+	}
+
+	blockDataToCommit, err := c.getSequentialBlockData(ctx, blocksToCommit)
+	if err != nil {
+		return fmt.Errorf("error getting block data to commit: %w", err)
+	}
+	if blockDataToCommit == nil {
+		log.Debug().Msg("No block data ready to commit")
+		return nil
+	}
+
+	if len(blockDataToCommit) > 0 {
+		if err := c.commit(blockDataToCommit); err != nil {
+			return fmt.Errorf("error committing blocks: %w", err)
+		}
+	}
+
+	scannedEnd := blocksToCommit[len(blocksToCommit)-1]
+	if err := c.advanceCommittedCursor(scannedEnd); err != nil {
+		return fmt.Errorf("error advancing committed cursor: %w", err)
+	}
+	return nil
+}
+
+func (c *Committer) getEffectiveLastCommittedBlock(chainID *big.Int) (*big.Int, error) {
+	maxMain, err := c.storage.MainStorage.GetMaxBlockNumber(chainID)
+	if err != nil {
+		return nil, err
+	}
+	if maxMain == nil {
+		maxMain = big.NewInt(0)
+	}
+
+	if c.storage.OrchestratorStorage != nil {
+		cursor, cErr := c.storage.OrchestratorStorage.GetLastCommittedBlockNumber(chainID)
+		if cErr != nil {
+			log.Warn().Err(cErr).Msg("Error getting last committed block cursor, falling back to main storage max")
+		} else if cursor != nil && cursor.Cmp(maxMain) > 0 {
+			return cursor, nil
+		}
+	}
+	return maxMain, nil
+}
+
+func (c *Committer) advanceCommittedCursor(endBlock *big.Int) error {
+	if endBlock == nil {
+		return nil
+	}
+	if c.storage.OrchestratorStorage != nil {
+		if err := c.storage.OrchestratorStorage.SetLastCommittedBlockNumber(c.rpc.GetChainID(), endBlock); err != nil {
+			return err
+		}
+	}
+	endUint := endBlock.Uint64()
+	if endUint > c.lastCommittedBlock.Load() {
+		c.lastCommittedBlock.Store(endUint)
+	}
+	metrics.LastCommittedBlock.Set(float64(endBlock.Int64()))
+	c.triggerCleanup()
+	return nil
 }
 
 func (c *Committer) runPublishLoop(ctx context.Context, interval time.Duration) {
@@ -258,8 +318,9 @@ func (c *Committer) getBlockNumbersToCommit(ctx context.Context) ([]*big.Int, er
 		metrics.GetBlockNumbersToCommitDuration.Observe(time.Since(startTime).Seconds())
 	}()
 
-	latestCommittedBlockNumber, err := c.storage.MainStorage.GetMaxBlockNumber(c.rpc.GetChainID())
-	log.Debug().Msgf("Committer found this max block number in main storage: %s", latestCommittedBlockNumber.String())
+	chainID := c.rpc.GetChainID()
+	latestCommittedBlockNumber, err := c.getEffectiveLastCommittedBlock(chainID)
+	log.Debug().Msgf("Committer found this max block number: %s", latestCommittedBlockNumber.String())
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +340,24 @@ func (c *Committer) getBlockNumbersToCommit(ctx context.Context) ([]*big.Int, er
 	endBlock, err := c.getBlockToCommitUntil(ctx, latestCommittedBlockNumber)
 	if err != nil {
 		return nil, fmt.Errorf("error getting block to commit until: %v", err)
+	}
+
+	// In backfill mode, never scan ahead of what the Poller has already polled into staging.
+	if c.workMode == WorkModeBackfill && c.storage.OrchestratorStorage != nil {
+		pollerCursor, pErr := c.storage.OrchestratorStorage.GetLastPolledBlockNumber(chainID)
+		if pErr != nil {
+			return nil, fmt.Errorf("error getting poller cursor in backfill mode: %w", pErr)
+		}
+		if pollerCursor == nil || pollerCursor.Sign() <= 0 {
+			log.Debug().Msg("Poller cursor not initialized yet in backfill mode, waiting for poller")
+			return []*big.Int{}, nil
+		}
+		if pollerCursor.Cmp(endBlock) < 0 {
+			endBlock = pollerCursor
+			if endBlock.Cmp(startBlock) < 0 {
+				return []*big.Int{}, nil
+			}
+		}
 	}
 
 	blockCount := new(big.Int).Sub(endBlock, startBlock).Int64() + 1
@@ -356,7 +435,8 @@ func (c *Committer) getBlockToCommitUntil(ctx context.Context, latestCommittedBl
 func (c *Committer) fetchBlockData(ctx context.Context, blockNumbers []*big.Int) ([]common.BlockData, error) {
 	if c.workMode == WorkModeBackfill {
 		startTime := time.Now()
-		blocksData, err := c.storage.StagingStorage.GetStagingData(&storage.QueryFilter{BlockNumbers: blockNumbers, ChainID: c.rpc.GetChainID()})
+		chainID := c.rpc.GetChainID()
+		blocksData, err := c.storage.StagingStorage.GetStagingData(&storage.QueryFilter{BlockNumbers: blockNumbers, ChainID: chainID})
 		log.Debug().Str("metric", "get_staging_data_duration").Msgf("StagingStorage.GetStagingData duration: %f", time.Since(startTime).Seconds())
 		metrics.GetStagingDataDuration.Observe(time.Since(startTime).Seconds())
 
@@ -364,6 +444,13 @@ func (c *Committer) fetchBlockData(ctx context.Context, blockNumbers []*big.Int)
 			return nil, fmt.Errorf("error fetching blocks to commit: %v", err)
 		}
 		if len(blocksData) == 0 {
+			if c.storage.OrchestratorStorage != nil {
+				pollerCursor, pErr := c.storage.OrchestratorStorage.GetLastPolledBlockNumber(chainID)
+				if pErr == nil && pollerCursor != nil && pollerCursor.Cmp(blockNumbers[len(blockNumbers)-1]) >= 0 {
+					// Poller already scanned this entire range and all slots were empty.
+					return []common.BlockData{}, nil
+				}
+			}
 			log.Warn().Msgf("Committer didn't find the following range in staging: %v - %v", blockNumbers[0].Int64(), blockNumbers[len(blockNumbers)-1].Int64())
 			c.handleMissingStagingData(ctx, blockNumbers)
 			return nil, nil
@@ -371,9 +458,15 @@ func (c *Committer) fetchBlockData(ctx context.Context, blockNumbers []*big.Int)
 		return blocksData, nil
 	} else {
 		poller := NewBoundlessPoller(c.rpc, c.storage)
-		blocksData, err := poller.PollWithoutSaving(ctx, blockNumbers)
-		if err != nil {
-			return nil, fmt.Errorf("poller error: %v", err)
+		blocksData, failedResults := poller.PollWithoutSaving(ctx, blockNumbers)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if len(failedResults) > 0 {
+			return nil, fmt.Errorf("poller error on %d blocks: %v", len(failedResults), failedResults[0].Error)
+		}
+		if blocksData == nil {
+			return []common.BlockData{}, nil
 		}
 		return blocksData, nil
 	}
@@ -384,8 +477,11 @@ func (c *Committer) getSequentialBlockData(ctx context.Context, blockNumbers []*
 	if err != nil {
 		return nil, err
 	}
-	if len(blocksData) == 0 {
+	if blocksData == nil {
 		return nil, nil
+	}
+	if len(blocksData) == 0 {
+		return []common.BlockData{}, nil
 	}
 
 	if c.validator != nil {
@@ -394,48 +490,32 @@ func (c *Committer) getSequentialBlockData(ctx context.Context, blockNumbers []*
 			return nil, err
 		}
 		if len(invalidBlocks) > 0 {
-			log.Warn().Msgf("Found %d invalid blocks in commit batch, continuing with %d valid blocks", len(invalidBlocks), len(validBlocks))
-			// continue with valid blocks only
-			blocksData = validBlocks
+			log.Warn().Msgf("Found %d invalid blocks in commit batch (valid=%d), aborting batch to avoid advancing cursor past invalid blocks", len(invalidBlocks), len(validBlocks))
+			return nil, fmt.Errorf("validation failed for %d blocks in commit batch", len(invalidBlocks))
 		}
+		blocksData = validBlocks
 	}
 
 	if len(blocksData) == 0 {
 		return nil, nil
 	}
 
-	// Sort blocks by block number
+	// Sort blocks by block number and deduplicate; sparse gaps (empty slots) are expected.
 	sort.Slice(blocksData, func(i, j int) bool {
 		return blocksData[i].Block.Number.Cmp(blocksData[j].Block.Number) < 0
 	})
 
-	if blocksData[0].Block.Number.Cmp(blockNumbers[0]) != 0 {
-		return nil, c.handleGap(ctx, blockNumbers[0], &blocksData[0].Block)
-	}
-
-	var sequentialBlockData []common.BlockData
-	sequentialBlockData = append(sequentialBlockData, blocksData[0])
-	expectedBlockNumber := new(big.Int).Add(blocksData[0].Block.Number, big.NewInt(1))
-
+	dedupedBlockData := make([]common.BlockData, 0, len(blocksData))
+	dedupedBlockData = append(dedupedBlockData, blocksData[0])
 	for i := 1; i < len(blocksData); i++ {
 		if blocksData[i].Block.Number.Cmp(blocksData[i-1].Block.Number) == 0 {
 			// Duplicate block, skip -- might happen if block has been polled multiple times
 			continue
 		}
-		if blocksData[i].Block.Number.Cmp(expectedBlockNumber) != 0 {
-			// Note: Gap detected, stop here
-			log.Warn().Msgf("Gap detected at block %s, committing until %s", expectedBlockNumber.String(), blocksData[i-1].Block.Number.String())
-			// increment the gap counter in prometheus
-			metrics.GapCounter.Inc()
-			// record the first missed block number in prometheus
-			metrics.MissedBlockNumbers.Set(float64(blocksData[0].Block.Number.Int64()))
-			break
-		}
-		sequentialBlockData = append(sequentialBlockData, blocksData[i])
-		expectedBlockNumber.Add(expectedBlockNumber, big.NewInt(1))
+		dedupedBlockData = append(dedupedBlockData, blocksData[i])
 	}
 
-	return sequentialBlockData, nil
+	return dedupedBlockData, nil
 }
 
 func (c *Committer) getSequentialBlockDataToCommit(ctx context.Context) ([]common.BlockData, error) {
@@ -460,6 +540,9 @@ func (c *Committer) getSequentialBlockDataToPublish(ctx context.Context) ([]comm
 	return c.getSequentialBlockData(ctx, blocksToPublish)
 }
 
+// TODO: If publisher.mode=parallel is ever enabled with sparse empty blocks, clamp publish
+// ranges to pollerCursor in backfill mode and advance SetLastPublishedBlockNumber across
+// confirmed all-empty ranges so parallel publishing does not stall. Production uses mode=default.
 func (c *Committer) publish(ctx context.Context) error {
 	blockData, err := c.getSequentialBlockDataToPublish(ctx)
 	if err != nil {
@@ -543,7 +626,10 @@ func (c *Committer) handleGap(ctx context.Context, expectedStartBlockNumber *big
 	}
 
 	log.Debug().Msgf("Polling %d blocks while handling gap: %v", len(missingBlockNumbers), missingBlockNumbers)
-	poller.Poll(ctx, missingBlockNumbers)
+	blockData, failedResults := poller.PollWithoutSaving(ctx, missingBlockNumbers)
+	if ctx.Err() == nil && (len(blockData) > 0 || len(failedResults) > 0) {
+		_ = poller.StageResults(blockData, failedResults)
+	}
 	return fmt.Errorf("first block number (%s) in commit batch does not match expected (%s)", actualFirstBlock.Number.String(), expectedStartBlockNumber.String())
 }
 
@@ -565,6 +651,9 @@ func (c *Committer) handleMissingStagingData(ctx context.Context, blocksToCommit
 	if len(blocksToCommit) > int(poller.blocksPerPoll) {
 		blocksToPoll = blocksToCommit[:int(poller.blocksPerPoll)]
 	}
-	poller.Poll(ctx, blocksToPoll)
+	blockData, failedResults := poller.PollWithoutSaving(ctx, blocksToPoll)
+	if ctx.Err() == nil && (len(blockData) > 0 || len(failedResults) > 0) {
+		_ = poller.StageResults(blockData, failedResults)
+	}
 	log.Debug().Msgf("Polled %d blocks due to committer detecting them as missing. Range: %s - %s", len(blocksToPoll), blocksToPoll[0].String(), blocksToPoll[len(blocksToPoll)-1].String())
 }
