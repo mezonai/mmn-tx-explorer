@@ -85,6 +85,9 @@ func (fr *FailureRecoverer) Start(ctx context.Context) {
 	}
 }
 
+// TODO: If failureRecoverer.enabled is turned on with sparse empty blocks, key blockFailureMap
+// by BlockNumber.String() (instead of *big.Int pointer) and delete failures for finalized empty
+// slots omitted by a successful recovery batch (checking ctx.Err() == nil).
 func (fr *FailureRecoverer) handleWorkerResults(blockFailures []common.BlockFailure, results []rpc.GetFullBlockResult) {
 	log.Debug().Msgf("Failure Recoverer recovered %d blocks", len(results))
 	blockFailureMap := make(map[*big.Int]common.BlockFailure)

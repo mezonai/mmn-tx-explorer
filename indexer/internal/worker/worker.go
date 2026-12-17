@@ -49,7 +49,13 @@ func (w *Worker) processChunkWithRetry(ctx context.Context, chunk []*big.Int, re
 	for i := range results {
 		result := &results[i]
 		if result.Error != nil {
-			failedBlocks = append(failedBlocks, chunk[i])
+			failedBlock := result.BlockNumber
+			if failedBlock == nil && i < len(chunk) {
+				failedBlock = chunk[i]
+			}
+			if failedBlock != nil {
+				failedBlocks = append(failedBlocks, failedBlock)
+			}
 		} else {
 			successfulResults = append(successfulResults, *result)
 		}
@@ -104,7 +110,11 @@ func (w *Worker) Run(ctx context.Context, blockNumbers []*big.Int) []rpc.GetFull
 	resultsCh := make(chan []rpc.GetFullBlockResult, blockCount)
 
 	// Create a semaphore channel to limit concurrent goroutines
-	sem := make(chan struct{}, blockPerRequestConfig.ConcurrentRequests)
+	concurrentRequests := blockPerRequestConfig.ConcurrentRequests
+	if concurrentRequests <= 0 {
+		concurrentRequests = 1
+	}
+	sem := make(chan struct{}, concurrentRequests)
 
 	log.Debug().Msgf("Worker Processing %d blocks in %d chunks of max %d blocks", blockCount, len(chunks), w.rpc.GetBlocksPerRequest().Blocks)
 
@@ -135,6 +145,11 @@ func (w *Worker) Run(ctx context.Context, blockNumbers []*big.Int) []rpc.GetFull
 	results := make([]rpc.GetFullBlockResult, 0, blockCount)
 	for batchResults := range resultsCh {
 		results = append(results, batchResults...)
+	}
+
+	if ctx.Err() != nil {
+		log.Debug().Err(ctx.Err()).Msg("Context canceled while processing worker results")
+		return nil
 	}
 
 	// Diagnostics: log entries missing block number or with error

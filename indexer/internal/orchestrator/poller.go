@@ -94,9 +94,18 @@ func NewPoller(rpcClient rpc.IRPCClient, store storage.IStorage, opts ...PollerO
 		highestBlockFromMainStorage, err := store.MainStorage.GetMaxBlockNumber(rpcClient.GetChainID())
 		if err != nil {
 			log.Error().Err(err).Msg("Error getting last block in main storage")
-		} else if highestBlockFromMainStorage.Cmp(pollFromBlock) > 0 {
+		} else if highestBlockFromMainStorage != nil && highestBlockFromMainStorage.Cmp(pollFromBlock) > 0 && highestBlockFromMainStorage.Cmp(lastPolledBlock) > 0 {
 			log.Debug().Msgf("Main storage block %s is higher than configured start block %s", highestBlockFromMainStorage.String(), pollFromBlock.String())
 			lastPolledBlock = highestBlockFromMainStorage
+		}
+		if store.OrchestratorStorage != nil {
+			pollerCursor, err := store.OrchestratorStorage.GetLastPolledBlockNumber(rpcClient.GetChainID())
+			if err != nil {
+				log.Warn().Err(err).Msg("Error getting last polled block cursor")
+			} else if pollerCursor != nil && pollerCursor.Cmp(pollFromBlock) > 0 && pollerCursor.Cmp(lastPolledBlock) > 0 {
+				log.Debug().Msgf("Poller cursor %s is higher than previous last polled block %s", pollerCursor.String(), lastPolledBlock.String())
+				lastPolledBlock = pollerCursor
+			}
 		}
 	}
 	poller.lastPolledBlock = lastPolledBlock
@@ -185,8 +194,14 @@ func (p *Poller) Start(ctx context.Context) {
 					if err != nil {
 						log.Error().Err(err).Msg("Error getting last block in main storage")
 					} else {
+						resumeBlock := lastBlockInMainStorage
+						if p.storage.OrchestratorStorage != nil {
+							if cursor, cErr := p.storage.OrchestratorStorage.GetLastCommittedBlockNumber(p.rpc.GetChainID()); cErr == nil && cursor != nil && cursor.Cmp(resumeBlock) > 0 {
+								resumeBlock = cursor
+							}
+						}
 						p.lastPolledBlockMutex.Lock()
-						p.lastPolledBlock = lastBlockInMainStorage
+						p.lastPolledBlock = resumeBlock
 						p.lastPolledBlockMutex.Unlock()
 						log.Debug().Msgf("Switching to backfill mode, updating last polled block to %s", p.lastPolledBlock.String())
 					}
@@ -202,23 +217,45 @@ func (p *Poller) Start(ctx context.Context) {
 	}
 }
 
+// Poll fetches a block range, stages non-empty results, and advances the poller cursor
+// only after fetch + staging succeed without cancellation or errors.
+// Note: advancing lastPolledBlock after completion ensures failed ranges are retried
+// rather than skipped when running with parallelPollers=1.
 func (p *Poller) Poll(ctx context.Context, blockNumbers []*big.Int) (lastPolledBlock *big.Int) {
-	blockData, failedResults := p.PollWithoutSaving(ctx, blockNumbers)
-	if len(blockData) > 0 || len(failedResults) > 0 {
-		p.StageResults(blockData, failedResults)
+	if len(blockNumbers) == 0 {
+		return nil
 	}
 
-	var highestBlockNumber *big.Int
-	if len(blockData) > 0 {
-		highestBlockNumber = blockData[0].Block.Number
-		for i := range blockData {
-			block := &blockData[i]
-			if block.Block.Number.Cmp(highestBlockNumber) > 0 {
-				highestBlockNumber = new(big.Int).Set(block.Block.Number)
-			}
+	blockData, failedResults := p.PollWithoutSaving(ctx, blockNumbers)
+	if ctx.Err() != nil {
+		log.Debug().Err(ctx.Err()).Msg("Context canceled during poll, skipping staging and cursor update")
+		return nil
+	}
+
+	var stageErr error
+	if len(blockData) > 0 || len(failedResults) > 0 {
+		stageErr = p.StageResults(blockData, failedResults)
+	}
+
+	if len(failedResults) > 0 || stageErr != nil {
+		return nil
+	}
+
+	endBlock := new(big.Int).Set(blockNumbers[len(blockNumbers)-1])
+	if p.storage.OrchestratorStorage != nil {
+		if err := p.storage.OrchestratorStorage.SetLastPolledBlockNumber(p.rpc.GetChainID(), endBlock); err != nil {
+			log.Error().Err(err).Msg("Failed to persist last polled block cursor")
+			return nil
 		}
 	}
-	return highestBlockNumber
+
+	p.lastPolledBlockMutex.Lock()
+	if p.lastPolledBlock == nil || endBlock.Cmp(p.lastPolledBlock) > 0 {
+		p.lastPolledBlock = endBlock
+	}
+	p.lastPolledBlockMutex.Unlock()
+
+	return endBlock
 }
 
 func (p *Poller) PollWithoutSaving(ctx context.Context, blockNumbers []*big.Int) ([]common.BlockData, []rpc.GetFullBlockResult) {
@@ -227,15 +264,12 @@ func (p *Poller) PollWithoutSaving(ctx context.Context, blockNumbers []*big.Int)
 		return nil, nil
 	}
 	endBlock := blockNumbers[len(blockNumbers)-1]
-	if endBlock != nil {
-		p.lastPolledBlockMutex.Lock()
-		p.lastPolledBlock = endBlock
-		p.lastPolledBlockMutex.Unlock()
-	}
 	log.Debug().Msgf("Polling %d blocks starting from %s to %s", len(blockNumbers), blockNumbers[0], endBlock)
 
-	endBlockNumberFloat, _ := endBlock.Float64()
-	metrics.PollerLastTriggeredBlock.Set(endBlockNumberFloat)
+	if endBlock != nil {
+		endBlockNumberFloat, _ := endBlock.Float64()
+		metrics.PollerLastTriggeredBlock.Set(endBlockNumberFloat)
+	}
 
 	recoveryWorker := worker.NewWorker(p.rpc)
 	results := recoveryWorker.Run(ctx, blockNumbers)
@@ -274,17 +308,18 @@ func (p *Poller) convertPollResultsToBlockData(results []rpc.GetFullBlockResult)
 	return blockData, failedResults
 }
 
-func (p *Poller) StageResults(blockData []common.BlockData, failedResults []rpc.GetFullBlockResult) {
+func (p *Poller) StageResults(blockData []common.BlockData, failedResults []rpc.GetFullBlockResult) error {
 	startTime := time.Now()
 	metrics.PolledBatchSize.Set(float64(len(blockData)))
+	var stageErr error
 	if len(blockData) > 0 {
 		if err := p.storage.StagingStorage.InsertStagingData(blockData); err != nil {
-			e := fmt.Errorf("error inserting block data: %v", err)
-			log.Error().Err(e)
+			stageErr = fmt.Errorf("error inserting block data: %w", err)
+			log.Error().Err(stageErr).Msg("Failed to insert staging data")
 			for i := range blockData {
 				failedResults = append(failedResults, rpc.GetFullBlockResult{
 					BlockNumber: blockData[i].Block.Number,
-					Error:       e,
+					Error:       stageErr,
 				})
 			}
 		}
@@ -295,13 +330,14 @@ func (p *Poller) StageResults(blockData []common.BlockData, failedResults []rpc.
 	if len(failedResults) > 0 {
 		p.handleBlockFailures(failedResults)
 	}
+	return stageErr
 }
 
 func (p *Poller) reachedPollLimit(blockNumber *big.Int) bool {
-	if blockNumber == nil {
-		return true
-	}
 	if p.pollUntilBlock == nil || p.pollUntilBlock.Sign() <= 0 {
+		return false
+	}
+	if blockNumber == nil {
 		return false
 	}
 	return blockNumber.Cmp(p.pollUntilBlock) >= 0
@@ -365,6 +401,9 @@ func (p *Poller) handleBlockFailures(results []rpc.GetFullBlockResult) {
 				FailureCount:  1,
 			})
 		}
+	}
+	if p.storage.OrchestratorStorage == nil {
+		return
 	}
 	err := p.storage.OrchestratorStorage.StoreBlockFailures(blockFailures)
 	if err != nil {

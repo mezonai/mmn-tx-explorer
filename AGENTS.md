@@ -28,7 +28,7 @@ Mezon Mainnet Transaction Explorer — a blockchain transaction indexing and exp
 2. **Backend → frontend sync** — When backend responses change, update frontend types and rendering in the same task.
 3. **Schema changes** — When schema changes are made in Go services, check migration, model, repository, handler, and Swagger alignment.
 4. **No secrets** — Never commit secrets or credentials.
-5. **Linting first** — Run linting before committing (golangci-lint for Go, `npm run lint` for frontend).
+5. **Linting first** — Run linting before committing (golangci-lint for Go, `yarn lint` for frontend).
 6. **Service-focused PRs** — Keep PRs service-focused when possible.
 
 ## Commands
@@ -66,17 +66,17 @@ gofmt -l .              # Check formatting
 cd frontend
 
 # Install & Run
-npm install
-npm run dev
+yarn install
+yarn dev
 
 # Build & Lint
-npm run build
-npm run lint
-npm run lint:fix
+yarn build
+yarn lint
+yarn lint:fix
 
 # Format
-npm run format         # Format all files
-npm run format:check   # Check formatting
+yarn format         # Format all files
+yarn format:check   # Check formatting
 ```
 
 ### Socket Service
@@ -161,8 +161,8 @@ Before finishing any task, verify the appropriate items:
 
 - [ ] `golangci-lint run` passes for any Go service you touched
 - [ ] `go test ./...` (or `make test`) passes for any Go service you touched
-- [ ] `npm run lint` passes for frontend changes
-- [ ] `npm run build` passes for frontend changes that affect routes, types, configs, or component boundaries
+- [ ] `yarn lint` passes for frontend changes
+- [ ] `yarn build` passes for frontend changes that affect routes, types, configs, or component boundaries
 - [ ] `make swagger` regenerated if dong-service request/response models changed
 - [ ] Frontend types updated if backend payloads changed
 - [ ] Migrations included if schema changed

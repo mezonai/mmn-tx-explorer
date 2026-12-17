@@ -90,6 +90,10 @@ type IOrchestratorStorage interface {
 	DeleteBlockFailures(failures []common.BlockFailure) error
 	GetLastReorgCheckedBlockNumber(chainID *big.Int) (*big.Int, error)
 	SetLastReorgCheckedBlockNumber(chainID *big.Int, blockNumber *big.Int) error
+	GetLastCommittedBlockNumber(chainID *big.Int) (*big.Int, error)
+	SetLastCommittedBlockNumber(chainID *big.Int, blockNumber *big.Int) error
+	GetLastPolledBlockNumber(chainID *big.Int) (*big.Int, error)
+	SetLastPolledBlockNumber(chainID *big.Int, blockNumber *big.Int) error
 }
 
 type IStagingStorage interface {
@@ -165,6 +169,11 @@ type IMainStorage interface {
 	 * CSV Export: Get all transactions for a wallet (no pagination)
 	 */
 	GetAllTransactionsByWallet(ctx context.Context, walletAddress string, startTime, endTime int64, sortBy, sortOrder string) ([]common.Transaction, error)
+
+	/**
+	 * Returns the nearest previous and next indexed non-empty block numbers around blockNumber.
+	 */
+	GetAdjacentBlockNumbers(ctx context.Context, chainID, blockNumber *big.Int) (prevBlock *big.Int, nextBlock *big.Int, err error)
 }
 
 func NewStorageConnector(cfg *config.StorageConfig) (IStorage, error) {

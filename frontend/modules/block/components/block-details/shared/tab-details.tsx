@@ -2,7 +2,6 @@
 import React from 'react';
 import { Truncate } from '@re-dev/react-truncate';
 import { Clock4 } from 'lucide-react';
-import Link from 'next/link';
 import { Card, CardContent } from '@/components/ui/card';
 import { CopyButton } from '@/components/ui/copy-button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -14,16 +13,16 @@ import { TTableColumn } from '@/types';
 import { Table } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
 import { ButtonNavigateBlock } from './button-navigate';
-import { useStats } from '@/modules/dashboard/hooks/useStas';
 
 interface TabDetailsProps {
   blockDetails: IBlockDetails;
 }
 
 export const TabDetails = ({ blockDetails }: TabDetailsProps) => {
-  const block = blockDetails.block;
-  const stats = useStats();
-  const hasNextBlock = stats && block.block_number < stats.total_blocks - 1;
+  const prevBlockNumber = blockDetails.prev_block_number;
+  const nextBlockNumber = blockDetails.next_block_number;
+  const hasPrevBlock = prevBlockNumber !== undefined && prevBlockNumber !== null;
+  const hasNextBlock = nextBlockNumber !== undefined && nextBlockNumber !== null;
 
   const Items: TTableColumn<IBlockDetails>[] = [
     {
@@ -34,10 +33,8 @@ export const TabDetails = ({ blockDetails }: TabDetailsProps) => {
             <span>{details.block.block_number}</span>{' '}
           </div>
           <div className="ml-2 flex items-center gap-2">
-            {details.block.parent_hash && (
-              <ButtonNavigateBlock direction="previous" blockNumber={block.block_number - 1} />
-            )}
-            {hasNextBlock && <ButtonNavigateBlock direction="next" blockNumber={block.block_number + 1} />}
+            {hasPrevBlock && <ButtonNavigateBlock direction="previous" blockNumber={prevBlockNumber} />}
+            {hasNextBlock && <ButtonNavigateBlock direction="next" blockNumber={nextBlockNumber} />}
           </div>
         </div>
       ),
@@ -89,13 +86,10 @@ export const TabDetails = ({ blockDetails }: TabDetailsProps) => {
       headerContent: 'Parent Hash',
       renderCell: (details) => (
         <div className="flex items-center gap-2">
-          <Link
-            href={`/blocks/${details.block.block_number - 1}`}
-            className="text-brand-primary flex-grow md:flex-grow-0"
-          >
+          <div className="flex-grow md:flex-grow-0">
             <Truncate className="text-xs md:hidden">{details.block.parent_hash}</Truncate>
             <span className="hidden text-xs md:block">{details.block.parent_hash}</span>
-          </Link>
+          </div>
           <CopyButton textToCopy={details.block.parent_hash} className="text-muted-foreground size-fit flex-shrink-0" />
         </div>
       ),

@@ -15,13 +15,13 @@ Choose the owning service first, then follow that service's conventions. Prefer 
 
 ### Frontend (in `frontend/`)
 ```bash
-npm install
-npm run dev
-npm run build
-npm run lint
-npm run lint:fix
-npm run format
-npm run format:check
+yarn install
+yarn dev
+yarn build
+yarn lint
+yarn lint:fix
+yarn format
+yarn format:check
 ```
 
 ### Indexer (in `indexer/`)

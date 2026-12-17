@@ -41,9 +41,9 @@ go build -o main -tags=production
 ./main api            # HTTP API server
 
 # Other commands
-./main sync_blocks
+./main sync-blocks
 ./main validate
-./main validate_and_fix
+./main validateAndFix
 
 # Test
 go test ./... -v                              # All tests
@@ -76,7 +76,7 @@ gofmt -l .              # Check formatting
 
 ## Key Patterns
 - Use interfaces for storage layer
-- Handle reorgs properly in block processing
+- Preserve sparse block sync safety (MMN does not persist empty non-genesis blocks; track progress via `cursors` table `committer`/`poller` cursors instead of assuming contiguous `+1` block numbers)
 - Use context.Context for cancellation
 - Log with structured fields using zerolog
 - Keep CLI commands in `cmd/` thin and push business logic into `internal/`

@@ -123,12 +123,16 @@ func (v *Validator) FindAndFixGaps(startBlock, endBlock *big.Int) error {
 	}
 	log.Debug().Msgf("Found %d missing blocks: %v", len(missingBlockNumbers), missingBlockNumbers)
 
-	// query missing blocks
+	// query missing blocks (empty finalized slots are omitted by RPC and not returned as failures)
 	polledBlocks, failedBlocks := v.poller.PollWithoutSaving(context.Background(), missingBlockNumbers)
 	log.Debug().Msg("Missing blocks polled")
 	if len(failedBlocks) > 0 {
 		log.Error().Msgf("Failed to poll %d blocks: %v", len(failedBlocks), failedBlocks)
 		return fmt.Errorf("failed to poll %d blocks: %v", len(failedBlocks), failedBlocks)
+	}
+	if len(polledBlocks) == 0 {
+		log.Debug().Msg("No non-empty missing blocks returned by RPC")
+		return nil
 	}
 
 	err = v.storage.MainStorage.InsertBlockData(polledBlocks)

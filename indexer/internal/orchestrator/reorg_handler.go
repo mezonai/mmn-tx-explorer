@@ -188,7 +188,8 @@ func findIndexOfFirstHashMismatch(blockHeadersDescending []common.BlockHeader) (
 			continue
 		}
 		if currentBlock.Number.Cmp(new(big.Int).Add(previousBlockInChain.Number, big.NewInt(1))) != 0 {
-			return -1, fmt.Errorf("block headers are not sequential - cannot proceed with detecting reorgs. Comparing blocks: %s and %s", currentBlock.Number.String(), previousBlockInChain.Number.String())
+			// Sparse gap (empty slots not persisted); skip direct parent-hash comparison across gap
+			continue
 		}
 		if currentBlock.ParentHash != previousBlockInChain.Hash {
 			return i + 1, nil

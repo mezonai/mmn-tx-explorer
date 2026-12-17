@@ -15,7 +15,9 @@ import (
 // BlockDetailResponse represents the response structure for block detail
 type BlockDetailResponse struct {
 	Data struct {
-		Block common.BlockModel `json:"block"`
+		Block           common.BlockModel `json:"block"`
+		PrevBlockNumber *uint64           `json:"prev_block_number,omitempty"`
+		NextBlockNumber *uint64           `json:"next_block_number,omitempty"`
 	} `json:"data"`
 }
 
@@ -135,12 +137,31 @@ func handleBlockDetailRequest(c *gin.Context) {
 
 	block := blockResult.Data[0].Serialize()
 
+	var prevBlockNum, nextBlockNum *uint64
+	prevBig, nextBig, adjErr := mainStorage.GetAdjacentBlockNumbers(c.Request.Context(), chainID, blockNumber)
+	if adjErr != nil {
+		log.Warn().Err(adjErr).Msgf("Error getting adjacent block numbers for block %s", blockNumberStr)
+	} else {
+		if prevBig != nil {
+			v := prevBig.Uint64()
+			prevBlockNum = &v
+		}
+		if nextBig != nil {
+			v := nextBig.Uint64()
+			nextBlockNum = &v
+		}
+	}
+
 	// Initialize the BlockDetailResponse
 	blockDetailResponse := BlockDetailResponse{
 		Data: struct {
-			Block common.BlockModel `json:"block"`
+			Block           common.BlockModel `json:"block"`
+			PrevBlockNumber *uint64           `json:"prev_block_number,omitempty"`
+			NextBlockNumber *uint64           `json:"next_block_number,omitempty"`
 		}{
-			Block: block,
+			Block:           block,
+			PrevBlockNumber: prevBlockNum,
+			NextBlockNumber: nextBlockNum,
 		},
 	}
 
