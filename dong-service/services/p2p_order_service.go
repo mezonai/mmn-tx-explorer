@@ -9,6 +9,7 @@ import (
 	"dong-service/models"
 	"dong-service/repository"
 	"dong-service/types"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -237,10 +238,6 @@ func (s *OrderService) HasActiveOrdersForOffer(ctx context.Context, offerID int6
 }
 
 func (s *OrderService) ConfirmOrderAsBuyer(ctx context.Context, orderID int64, o *models.Order) error {
-	if o.Status != constants.TradingOpen {
-		return fmt.Errorf("buyer can only confirm open or waiting_transfer orders; current status=%s", o.Status)
-	}
-
 	db := database.GetDB()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -251,6 +248,16 @@ func (s *OrderService) ConfirmOrderAsBuyer(ctx context.Context, orderID int64, o
 			_ = tx.Rollback()
 		}
 	}()
+
+	// Check the status under a row lock: o may be stale when requests run concurrently
+	lockedOrder, err := s.repo.GetOrderByIDForUpdate(ctx, orderID, tx)
+	if err != nil {
+		return fmt.Errorf("failed to lock order: %w", err)
+	}
+	if lockedOrder.Status != constants.TradingOpen {
+		err = fmt.Errorf("buyer can only confirm open or waiting_transfer orders; current status=%s", lockedOrder.Status)
+		return err
+	}
 
 	if err = s.repo.UpdateOrderStatus(ctx, orderID, string(models.OrderStatusPending), tx); err != nil {
 		return err
@@ -275,9 +282,7 @@ func (s *OrderService) ConfirmOrderAsBuyer(ctx context.Context, orderID int64, o
 
 func (s *OrderService) ConfirmOrderAsSeller(ctx context.Context, orderID int64, o *models.Order, offer *models.Offer) error {
 	// Seller confirm: PENDING -> CONFIRMED + transfer funds + deduct offer amount
-	if o.Status != string(models.OrderStatusPending) {
-		return fmt.Errorf("seller can only confirm pending orders; current status=%s", o.Status)
-	}
+	ctx = context.WithoutCancel(ctx) // a client disconnect must not roll back a payout already sent
 
 	db := database.GetDB()
 	tx, err := db.BeginTx(ctx, nil)
@@ -290,16 +295,22 @@ func (s *OrderService) ConfirmOrderAsSeller(ctx context.Context, orderID int64, 
 		}
 	}()
 
-	// Transfer funds from intermediary wallet to buyer wallet BEFORE updating database
+	// Check the status under a row lock: o may be stale when requests run concurrently
+	lockedOrder, err := s.repo.GetOrderByIDForUpdate(ctx, orderID, tx)
+	if err != nil {
+		return fmt.Errorf("failed to lock order: %w", err)
+	}
+	if lockedOrder.Status != string(models.OrderStatusPending) {
+		err = fmt.Errorf("seller can only confirm pending orders; current status=%s", lockedOrder.Status)
+		return err
+	}
+
+	// Transfer funds from intermediary wallet to buyer wallet
 	var transferTxHash *string
 	if offer != nil && offer.IntermediaryWalletAddress != nil && *offer.IntermediaryWalletAddress != "" && o.OrderCreatorWalletAddress != nil && s.blockchain != nil {
 		intermediaryWallet, walletErr := s.walletRepo.GetWalletByAddress(ctx, *offer.IntermediaryWalletAddress)
 		if walletErr != nil {
 			err = fmt.Errorf("failed to fetch intermediary wallet: %w", walletErr)
-			return err
-		}
-
-		if err = s.repo.UpdateOrderStatus(ctx, orderID, string(models.OrderStatusConfirmed), tx); err != nil {
 			return err
 		}
 
@@ -314,27 +325,44 @@ func (s *OrderService) ConfirmOrderAsSeller(ctx context.Context, orderID int64, 
 		}
 
 		if intermediaryWallet != nil && o.OrderAmount.Sign() > 0 {
+			// Commit CONFIRMED before sending money, so the order can never be paid twice
+			if err = s.repo.UpdateOrderStatus(ctx, orderID, string(models.OrderStatusConfirmed), tx); err != nil {
+				return err
+			}
+			if err = tx.Commit(); err != nil {
+				return err
+			}
+
 			txHash, transferErr := s.blockchain.TransferMoney(intermediaryWallet.EncryptedPrivateKey, *offer.IntermediaryWalletAddress, *targetWallet, o.OrderAmount.String(), fmt.Sprintf("%s Order %d", constants.TextDataP2PTrading, orderID), extraInfo)
-			
+
 			transferTxHash = &txHash
 
+			resultTx, beginErr := db.BeginTx(ctx, nil)
+			if beginErr != nil {
+				err = fmt.Errorf("failed to save payout result (tx_hash=%s): %w", txHash, beginErr)
+				return err
+			}
+			tx = resultTx
+
 			if transferErr != nil {
-				if o.OfferID != nil {
-					if releaseErr := s.offerRepo.ReleaseQuantity(ctx, *o.OfferID, o.OrderAmount, tx); releaseErr != nil {
-						logger.Error().Err(releaseErr).Int64("offer_id", *o.OfferID).Int64("order_amount", o.OrderAmount.Int64()).Msg("Failed to release quantity after transaction failure")
-					} else {
-						logger.Info().Int64("offer_id", *o.OfferID).Int64("order_amount", o.OrderAmount.Int64()).Msg("Released quantity back to offer after transaction failure")
-					}
+				// Only retry when nothing was sent; otherwise keep CONFIRMED for a manual check
+				status := string(models.OrderStatusPending)
+				if txHash != "" || errors.Is(transferErr, blockchain.ErrSubmitUnknown) {
+					status = string(models.OrderStatusConfirmed)
 				}
 				if txHash != "" {
-					if err = s.repo.UpdateOrderStatusWithTxHash(ctx, orderID, string(models.OrderStatusFailed), transferTxHash, tx); err != nil {
+					if err = s.repo.UpdateOrderStatusWithTxHash(ctx, orderID, status, transferTxHash, tx); err != nil {
 						return err
 					}
 				} else {
-					if err = s.repo.UpdateOrderStatus(ctx, orderID, string(models.OrderStatusFailed), tx); err != nil {
+					if err = s.repo.UpdateOrderStatus(ctx, orderID, status, tx); err != nil {
 						return err
 					}
 				}
+				if err = tx.Commit(); err != nil {
+					return err
+				}
+				logger.Error().Err(transferErr).Int64("order_id", orderID).Str("tx_hash", txHash).Str("status", status).Msg("Order payout not completed")
 				err = fmt.Errorf("failed to transfer money: %w", transferErr)
 				return err
 			}
@@ -428,6 +456,10 @@ func (s *OrderService) ReopenOrder(ctx context.Context, orderID int64) error {
 	restoredStatus := constants.TradingOpen // default to OPEN
 	if lockedOrder.PreviousStatus != nil && *lockedOrder.PreviousStatus != "" {
 		restoredStatus = *lockedOrder.PreviousStatus
+	}
+	// The deposit of an OPEN order on a BUY offer was refunded on expiry, so it must be made again
+	if offer.Side == models.OfferSideBuy && restoredStatus == constants.TradingOpen {
+		restoredStatus = constants.TradingWaiting
 	}
 
 	// Update order status back to previous status with new expiration time

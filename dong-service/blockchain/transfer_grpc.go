@@ -6,6 +6,7 @@ import (
 	"dong-service/constants"
 	"dong-service/logger"
 	"dong-service/utils"
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,6 +18,9 @@ const (
 	TypeTx   = 1
 	DECIMALS = 6
 )
+
+// ErrSubmitUnknown means the node may have accepted the transaction, so it must not be sent again.
+var ErrSubmitUnknown = errors.New("transaction submission result is unknown")
 
 type BlockchainService struct {
 	mmnClient *mmnClient.MmnClient
@@ -75,7 +79,7 @@ func (s *BlockchainService) transfer(fromAddress, toAddress, amountStr, privateK
 	resp, err := s.mmnClient.AddTx(ctx, *signedTx)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to submit transaction")
-		return "", fmt.Errorf("failed to submit transaction: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrSubmitUnknown, err)
 	}
 
 	if !resp.Ok {
