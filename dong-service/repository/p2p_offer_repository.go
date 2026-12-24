@@ -524,7 +524,12 @@ func (r *OfferRepository) CheckAndCompleteIfEmpty(ctx context.Context, offerID i
 		UPDATE %s.p2p_offers
 		SET status = '%s', updated_at = NOW()
 		WHERE offer_id = $1 AND available_amount <= 0 AND status != '%s'
-	`, r.dongSchema, constants.TradingCompleted, constants.TradingCompleted)
+		  AND NOT EXISTS (
+			SELECT 1 FROM %s.p2p_orders
+			WHERE offer_id = $1 AND status NOT IN ('%s', '%s', '%s', '%s')
+		  )
+	`, r.dongSchema, constants.TradingCompleted, constants.TradingCompleted,
+		r.dongSchema, constants.TradingCanceled, constants.TradingCompleted, constants.TradingExpired, constants.TradingFailed)
 
 	_, err := tx.ExecContext(ctx, query, offerID)
 	return err
