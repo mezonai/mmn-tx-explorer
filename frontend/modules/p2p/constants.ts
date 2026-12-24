@@ -72,4 +72,24 @@ export const P2P_ACTION_TYPE = {
 export const MAX_CHAR_LIMIT = 5000;
 export const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
+export const CHAT_ATTACHMENT_TYPES = new Map<string, readonly string[]>([
+  ['png', ['image/png']],
+  ['jpg', ['image/jpeg']],
+  ['jpeg', ['image/jpeg']],
+  ['gif', ['image/gif']],
+  ['webp', ['image/webp']],
+  ['pdf', ['application/pdf']],
+  ['doc', ['application/msword']],
+  ['docx', ['application/vnd.openxmlformats-officedocument.wordprocessingml.document']],
+  ['json', ['application/json']],
+  ['txt', ['text/plain']],
+]);
+
+export const CHAT_ATTACHMENT_ACCEPT = Array.from(CHAT_ATTACHMENT_TYPES.keys())
+  .map((ext) => `.${ext}`)
+  .join(',');
+
+// Only these are rendered inline as images; any other attachment is shown as a file to download
+export const CHAT_IMAGE_MIME_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
 export const ORDER_EXPIRATION_DURATION_MS = 4 * 60 * 60 * 1000;

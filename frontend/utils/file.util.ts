@@ -160,6 +160,16 @@ export const uploadAttachmentFile = async (
     return null;
 };
 
+export const isHttpUrl = (url?: string): url is string => {
+    if (!url) return false;
+    try {
+        const { protocol } = new URL(url);
+        return protocol === 'https:' || protocol === 'http:';
+    } catch {
+        return false;
+    }
+};
+
 /**
  * Downloads a file by fetching it as a blob. 
  * This approach helps bypass modern browser restrictions when downloading files from different origins.
@@ -186,6 +196,6 @@ export const downloadFile = async (url: string, filename: string): Promise<void>
     } catch (error: any) {
         console.warn('[Download] fetch failed, falling back to window.open:', error.message);
         // Fallback to direct opening if fetch fails (e.g. CORS)
-        window.open(url, '_blank');
+        if (isHttpUrl(url)) window.open(url, '_blank', 'noopener,noreferrer');
     }
 };

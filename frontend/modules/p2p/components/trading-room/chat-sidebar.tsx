@@ -8,12 +8,27 @@ import { LightSocket } from 'mezon-light-sdk';
 import { STORAGE_KEYS } from '@/constant';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
-import { formatChatTime, generateMarkdownPayload, isSameDay } from '../../util';
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import {
+  formatChatTime,
+  generateMarkdownPayload,
+  isAllowedChatAttachment,
+  isChatImageAttachment,
+  isSameDay,
+} from '../../util';
 import { AutoMessagePayload, MessageWithParsedContent, ParsedMessageContent, ChannelMessage, MessageCode } from '../../types';
-import { DateTimeUtil, formatFileSize, getFilesFromClipboard, getFilesFromDragEvent, uploadAttachmentFile, downloadFile } from '@/utils';
+import {
+  DateTimeUtil,
+  formatFileSize,
+  getFilesFromClipboard,
+  getFilesFromDragEvent,
+  uploadAttachmentFile,
+  downloadFile,
+  isHttpUrl,
+} from '@/utils';
 import { safeJsonParse } from '@/utils/json-parse.utils';
 import { toast } from 'sonner';
-import { MAX_CHAR_LIMIT, MAX_FILE_SIZE } from '../../constants';
+import { CHAT_ATTACHMENT_ACCEPT, MAX_CHAR_LIMIT, MAX_FILE_SIZE } from '../../constants';
 import Bottleneck from 'bottleneck';
 
 // Initialize a limiter for the upload attachment API
@@ -57,7 +72,7 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
 
   const getFileIcon = (filename: string, filetype?: string) => {
     const ext = filename.split('.').pop()?.toLowerCase();
-    if (filetype?.startsWith('image/')) return null;
+    if (isChatImageAttachment(filetype)) return null;
     if (ext === 'pdf') return <FileText className="h-5 w-5 text-red-500" />;
     if (['doc', 'docx'].includes(ext || '')) return <FileText className="h-5 w-5 text-blue-500" />;
     if (['json', 'html', 'js', 'ts', 'jsx', 'tsx'].includes(ext || ''))
@@ -108,8 +123,10 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
             parsedContent = msg.content as ParsedMessageContent;
           }
 
+          const attachments = (msg.attachments ?? []).filter((at) => isHttpUrl(at.url));
+
           const hasContent = parsedContent && parsedContent.t && parsedContent.t.trim() !== '';
-          const hasAttachments = msg.attachments && msg.attachments.length > 0;
+          const hasAttachments = attachments.length > 0;
           if (!hasContent && !hasAttachments) return;
 
           const isValidSender = msg.sender_id === user?.id || msg.sender_id === sellerId;
@@ -120,6 +137,7 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
           const normalizedMessage: MessageWithParsedContent = {
             ...msg,
             content: parsedContent,
+            attachments,
           };
 
           setMessages((prev) => {
@@ -216,6 +234,10 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
       const finalAttachments = [];
 
       for (const file of filesToUpload) {
+        if (!isAllowedChatAttachment(file)) {
+          toast.error(`File ${file.name} is not a supported file type`);
+          continue;
+        }
         if (file.size > MAX_FILE_SIZE) {
           toast.error(`File ${file.name} is too large. Max is ${MAX_FILE_SIZE / 1024 / 1024}MB`);
           continue;
@@ -279,14 +301,15 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
     fileInputRef.current?.click();
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0 || !lightClient || !socketRef.current || !channelIdRef.current) return;
-
+  const addFiles = (files: File[]) => {
     const validFiles: File[] = [];
     const newPreviews: { url: string; file: File }[] = [];
 
-    files.forEach(file => {
+    files.forEach((file) => {
+      if (!isAllowedChatAttachment(file)) {
+        toast.error(`File ${file.name} is not a supported file type`);
+        return;
+      }
       if (file.size > MAX_FILE_SIZE) {
         toast.error(`File ${file.name} is too large. Max is ${MAX_FILE_SIZE / 1024 / 1024}MB`);
         return;
@@ -298,6 +321,13 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
 
     setSelectedFiles(prev => [...prev, ...validFiles]);
     setPreviews(prev => [...prev, ...newPreviews]);
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0 || !lightClient || !socketRef.current || !channelIdRef.current) return;
+
+    addFiles(files);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -341,25 +371,7 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
     const files = getFilesFromClipboard(e);
     if (files.length === 0) return;
     e.preventDefault();
-
-
-    if (files.length > 0) {
-      const validFiles: File[] = [];
-      const newPreviews: { url: string; file: File }[] = [];
-
-      files.forEach(file => {
-        if (file.size > MAX_FILE_SIZE) {
-          toast.error(`File ${file.name} is too large. Max is ${MAX_FILE_SIZE / 1024 / 1024}MB`);
-          return;
-        }
-        validFiles.push(file);
-        const url = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
-        newPreviews.push({ url, file });
-      });
-
-      setSelectedFiles(prev => [...prev, ...validFiles]);
-      setPreviews(prev => [...prev, ...newPreviews]);
-    }
+    addFiles(files);
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -369,23 +381,7 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
 
     const files = getFilesFromDragEvent(e);
     if (files.length === 0) return;
-
-
-    const validFiles: File[] = [];
-    const newPreviews: { url: string; file: File }[] = [];
-
-    files.forEach(file => {
-      if (file.size > MAX_FILE_SIZE) {
-        toast.error(`File ${file.name} is too large. Max is ${MAX_FILE_SIZE / 1024 / 1024}MB`);
-        return;
-      }
-      validFiles.push(file);
-      const url = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
-      newPreviews.push({ url, file });
-    });
-
-    setSelectedFiles(prev => [...prev, ...validFiles]);
-    setPreviews(prev => [...prev, ...newPreviews]);
+    addFiles(files);
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -587,21 +583,36 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
                         <div className="flex flex-col gap-2">
                           {msg.attachments.map((at: any, i: number) => {
                             const filetype = at.filetype || at.file_type || '';
-                            const isImage = filetype.startsWith('image/');
+                            const isImage = isChatImageAttachment(filetype);
 
                             return (
                               <div key={i}>
                                 {isImage ? (
-                                  <div
-                                    className="cursor-pointer overflow-hidden rounded-xl border border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-900"
-                                    onClick={() => window.open(at.url, '_blank')}
-                                  >
-                                    <img
-                                      src={at.url}
-                                      alt={at.filename}
-                                      className="max-h-80 w-auto object-contain"
-                                    />
-                                  </div>
+                                  <Dialog>
+                                    <DialogTrigger asChild>
+                                      <button
+                                        type="button"
+                                        className="block w-full cursor-pointer overflow-hidden rounded-xl border border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-900"
+                                      >
+                                        <img
+                                          src={at.url}
+                                          alt={at.filename}
+                                          className="max-h-80 w-auto object-contain"
+                                        />
+                                      </button>
+                                    </DialogTrigger>
+                                    <DialogContent
+                                      aria-describedby={undefined}
+                                      className="w-max max-w-[90vw] p-4 pt-12"
+                                    >
+                                      <DialogTitle className="sr-only">{at.filename || 'Image'}</DialogTitle>
+                                      <img
+                                        src={at.url}
+                                        alt={at.filename}
+                                        className="max-h-[70vh] max-w-full object-contain"
+                                      />
+                                    </DialogContent>
+                                  </Dialog>
                                 ) : (
                                   <div
                                     onClick={() => downloadFile(at.url, at.filename || 'file')}
@@ -706,7 +717,7 @@ export const ChatSidebar = ({ sellerId, autoMessage, onAutoMessageSent }: ChatSi
               onChange={handleFileChange}
               className="hidden"
               multiple
-              accept="image/*,.pdf,.doc,.docx,.json,.txt"
+              accept={CHAT_ATTACHMENT_ACCEPT}
             />
             <Textarea
               ref={textareaRef}
