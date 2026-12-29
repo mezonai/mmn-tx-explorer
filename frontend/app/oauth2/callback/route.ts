@@ -1,5 +1,7 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
+import type { StateObject } from '@/modules/auth/type';
+import { resolveSameOriginUrl } from '@/utils/redirect.util';
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -24,10 +26,12 @@ export async function GET(request: Request) {
   }
 
   try {
-    const originalState = JSON.parse(Buffer.from(state, 'base64').toString());
-    const targetUrl = new URL(originalState.redirect_url, pathName);
+    const originalState: StateObject = JSON.parse(Buffer.from(state, 'base64url').toString());
+    const targetUrl = resolveSameOriginUrl(originalState.redirect_url, pathName!);
     targetUrl.searchParams.set('authCode', code);
-    return NextResponse.redirect(targetUrl.toString());
+    const response = NextResponse.redirect(targetUrl.toString());
+    response.cookies.delete('state');
+    return response;
   } catch (error) {
     console.error('Error parsing state:', error);
     return NextResponse.redirect(`${pathName}/?error=invalid_state_format`);
