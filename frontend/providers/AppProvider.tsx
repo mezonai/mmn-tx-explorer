@@ -7,7 +7,6 @@ import {
   createLightClient,
   fetchAndStoreZkProof,
   generateAndStoreKeyPair,
-  generateCsrfToken,
   handleTokenStorage,
   LoginResponse,
   mmnClient,
@@ -224,14 +223,8 @@ export function useLightClient() {
 export function useAuthActions() {
   const { setIsAuthenticated, setUser, setZkProof, setKeypair, setLightClient } = useApp();
   const login = () => {
-    const csrfToken = generateCsrfToken();
     const currentPath = location.pathname + location.search;
-    const stateObject = {
-      csrf: csrfToken,
-      redirect_url: currentPath,
-    };
-    const encodedState = Buffer.from(JSON.stringify(stateObject)).toString('base64');
-    window.location.href = `${AUTHENTICATION_ENDPOINT.LOGIN}?state=${encodedState}`;
+    window.location.href = `${AUTHENTICATION_ENDPOINT.LOGIN}?redirect_url=${encodeURIComponent(currentPath)}`;
   };
 
   const logout = () => {
